@@ -33,6 +33,7 @@
 
       <form method="post" action="{{ url_for('login') }}" class="stack" autocomplete="on">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+
         <div class="field">
           <label for="password">Password</label>
           <div class="password-row">
@@ -40,6 +41,7 @@
             <button type="button" class="btn-ghost-inline" id="toggle-pw">Show</button>
           </div>
         </div>
+
         <button type="submit" class="btn-primary btn-full">Open console</button>
       </form>
 
