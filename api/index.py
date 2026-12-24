@@ -5,12 +5,12 @@ import re
 import secrets
 import smtplib
 import ssl
+from datetime import datetime, timezone
 from email.message import EmailMessage
 from email.utils import formataddr, formatdate, make_msgid
 from functools import wraps
 from urllib.parse import urlparse
 
-import requests
 from dotenv import load_dotenv
 from flask import (
     Flask,
@@ -32,7 +32,6 @@ app = Flask(
     static_folder=os.path.join(BASE_DIR, "static"),
 )
 
-# Uses SESSION_SECRET (or SECRET_KEY fallback) from Vercel Environment Variables
 _configured_secret = (
     os.environ.get("SESSION_SECRET", "").strip()
     or os.environ.get("SECRET_KEY", "").strip()
@@ -46,12 +45,32 @@ app.config["SESSION_COOKIE_SECURE"] = bool(
 app.config["MAX_CONTENT_LENGTH"] = 512 * 1024
 
 EMAIL_REGEX = re.compile(r"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$")
+SPLIT_REGEX = re.compile(r"[\s,;]+")
 TAG_STRIP_REGEX = re.compile(r"<[^>]+>")
 APP_TITLE = os.environ.get("APP_TITLE", "Secure Mail Console").strip() or "Secure Mail Console"
 
-# Keep-alive HTTP session for faster sends on warm Vercel instances
-HTTP_SESSION = requests.Session()
-API_TIMEOUT = (4, 10)  # (connect_timeout, read_timeout) seconds
+DAILY_LIMIT = 25
+_daily_state = {"day": "", "count": 0}
+
+
+def _today_utc() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+def get_remaining_quota() -> int:
+    today = _today_utc()
+    if _daily_state["day"] != today:
+        _daily_state["day"] = today
+        _daily_state["count"] = 0
+    return max(0, DAILY_LIMIT - _daily_state["count"])
+
+
+def record_sent(count: int) -> None:
+    today = _today_utc()
+    if _daily_state["day"] != today:
+        _daily_state["day"] = today
+        _daily_state["count"] = 0
+    _daily_state["count"] += count
 
 
 def clean_header(value: str) -> str:
@@ -62,9 +81,42 @@ def is_valid_email(address: str) -> bool:
     return bool(address and len(address) <= 254 and EMAIL_REGEX.match(address))
 
 
-def get_provider() -> str:
-    provider = os.environ.get("EMAIL_PROVIDER", "resend").strip().lower()
-    return provider if provider in {"resend", "brevo", "smtp"} else "resend"
+def parse_recipients(raw: str) -> tuple[list[str], list[str]]:
+    seen: set[str] = set()
+    valid: list[str] = []
+    invalid: list[str] = []
+    for token in SPLIT_REGEX.split((raw or "").strip()):
+        addr = clean_header(token)
+        if not addr:
+            continue
+        key = addr.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        if is_valid_email(addr):
+            valid.append(addr)
+        else:
+            invalid.append(addr)
+    return valid, invalid
+
+
+def get_gmail_config() -> tuple[str, int, str, str]:
+    host = os.environ.get("SMTP_HOST", "smtp.gmail.com").strip() or "smtp.gmail.com"
+    try:
+        port = int(os.environ.get("SMTP_PORT", "465").strip() or "465")
+    except ValueError:
+        port = 465
+    user = clean_header(
+        os.environ.get("GMAIL_USER", "")
+        or os.environ.get("SMTP_USER", "")
+        or os.environ.get("SENDER_EMAIL", "")
+    )
+    raw_password = (
+        os.environ.get("GMAIL_APP_PASSWORD", "")
+        or os.environ.get("SMTP_PASSWORD", "")
+    )
+    password = raw_password.replace(" ", "").strip()
+    return host, port, user, password
 
 
 def get_missing_env_vars() -> list[str]:
@@ -73,18 +125,11 @@ def get_missing_env_vars() -> list[str]:
         missing.append("SESSION_SECRET")
     if not os.environ.get("LOGIN_PASSWORD", "").strip():
         missing.append("LOGIN_PASSWORD")
-    if not is_valid_email(os.environ.get("SENDER_EMAIL", "").strip()):
-        missing.append("SENDER_EMAIL")
-
-    provider = get_provider()
-    if provider == "resend" and not os.environ.get("RESEND_API_KEY", "").strip():
-        missing.append("RESEND_API_KEY")
-    elif provider == "brevo" and not os.environ.get("BREVO_API_KEY", "").strip():
-        missing.append("BREVO_API_KEY")
-    elif provider == "smtp":
-        for key in ("SMTP_HOST", "SMTP_USER", "SMTP_PASSWORD"):
-            if not os.environ.get(key, "").strip():
-                missing.append(key)
+    _, _, user, password = get_gmail_config()
+    if not is_valid_email(user):
+        missing.append("GMAIL_USER")
+    if not password:
+        missing.append("GMAIL_APP_PASSWORD")
     return missing
 
 
@@ -161,83 +206,17 @@ def normalize_unsubscribe_header(value: str) -> str:
     return ""
 
 
-def send_via_resend(to_email, subject, text_body, html_body, sender_name, sender_email, reply_to, unsubscribe):
-    api_key = os.environ.get("RESEND_API_KEY", "").strip()
-    if not api_key:
-        return False, "RESEND_API_KEY is not configured."
-    payload = {
-        "from": formataddr((sender_name, sender_email)),
-        "to": [to_email],
-        "subject": subject,
-        "text": text_body,
-        "html": html_body,
-    }
-    if reply_to:
-        payload["reply_to"] = reply_to
-    unsub_header = normalize_unsubscribe_header(unsubscribe)
-    if unsub_header:
-        payload["headers"] = {"List-Unsubscribe": unsub_header}
-    try:
-        resp = HTTP_SESSION.post(
-            "https://api.resend.com/emails",
-            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-            json=payload,
-            timeout=API_TIMEOUT,
-        )
-        if 200 <= resp.status_code < 300:
-            msg_id = (resp.json() if resp.content else {}).get("id", "accepted")
-            return True, f"Accepted by Resend (ID: {msg_id})."
-        return False, f"Resend error ({resp.status_code}): {resp.text[:300]}"
-    except requests.RequestException as exc:
-        return False, f"Network error: {exc}"
-
-
-def send_via_brevo(to_email, subject, text_body, html_body, sender_name, sender_email, reply_to, unsubscribe):
-    api_key = os.environ.get("BREVO_API_KEY", "").strip()
-    if not api_key:
-        return False, "BREVO_API_KEY is not configured."
-    payload = {
-        "sender": {"name": sender_name, "email": sender_email},
-        "to": [{"email": to_email}],
-        "subject": subject,
-        "textContent": text_body,
-        "htmlContent": html_body,
-    }
-    if reply_to:
-        payload["replyTo"] = {"email": reply_to}
-    unsub_header = normalize_unsubscribe_header(unsubscribe)
-    if unsub_header:
-        payload["headers"] = {"List-Unsubscribe": unsub_header}
-    try:
-        resp = HTTP_SESSION.post(
-            "https://api.brevo.com/v3/smtp/email",
-            headers={"api-key": api_key, "accept": "application/json", "content-type": "application/json"},
-            json=payload,
-            timeout=API_TIMEOUT,
-        )
-        if 200 <= resp.status_code < 300:
-            msg_id = (resp.json() if resp.content else {}).get("messageId", "accepted")
-            return True, f"Accepted by Brevo (ID: {msg_id})."
-        return False, f"Brevo error ({resp.status_code}): {resp.text[:300]}"
-    except requests.RequestException as exc:
-        return False, f"Network error: {exc}"
-
-
-def send_via_smtp(to_email, subject, text_body, html_body, sender_name, sender_email, reply_to, unsubscribe):
-    host = os.environ.get("SMTP_HOST", "").strip()
-    port_raw = os.environ.get("SMTP_PORT", "587").strip()
-    user = os.environ.get("SMTP_USER", "").strip()
-    password = os.environ.get("SMTP_PASSWORD", "").strip()
-    use_ssl_env = os.environ.get("SMTP_USE_SSL", "").strip().lower()
-    if not all([host, user, password]):
-        return False, "SMTP_HOST, SMTP_USER, and SMTP_PASSWORD must be configured."
-    try:
-        port = int(port_raw)
-    except ValueError:
-        return False, "SMTP_PORT must be a valid number."
-    use_ssl = use_ssl_env == "true" or port == 465
-    sender_domain = sender_email.split("@")[-1] if "@" in sender_email else "localhost"
-
+def build_message(
+    to_email: str,
+    subject: str,
+    text_body: str,
+    html_body: str,
+    sender_name: str,
+    sender_email: str,
+    reply_to: str,
+    unsubscribe: str,
+) -> EmailMessage:
+    sender_domain = sender_email.split("@")[-1] if "@" in sender_email else "gmail.com"
     msg = EmailMessage()
     msg["From"] = formataddr((sender_name, sender_email))
     msg["To"] = to_email
@@ -253,38 +232,67 @@ def send_via_smtp(to_email, subject, text_body, html_body, sender_name, sender_e
         msg["List-Unsubscribe"] = unsub_header
     msg.set_content(text_body, subtype="plain", charset="utf-8")
     msg.add_alternative(html_body, subtype="html", charset="utf-8")
+    return msg
 
+
+def send_batch_gmail(
+    recipients: list[str],
+    subject: str,
+    text_body: str,
+    html_body: str,
+    reply_to: str,
+    unsubscribe: str,
+) -> tuple[int, list[str], str]:
+    host, port, user, password = get_gmail_config()
+    sender_name = clean_header(os.environ.get("SENDER_NAME", APP_TITLE)) or APP_TITLE
+
+    if not is_valid_email(user) or not password:
+        return 0, recipients, "Set GMAIL_USER and GMAIL_APP_PASSWORD in Vercel Environment Variables."
+
+    use_ssl = port == 465 or os.environ.get("SMTP_USE_SSL", "").strip().lower() == "true"
     context = ssl.create_default_context()
+    sent_count = 0
+    failed: list[str] = []
+    last_error = ""
+
     try:
-        if use_ssl:
-            with smtplib.SMTP_SSL(host, port, timeout=12, context=context) as server:
-                server.login(user, password)
-                server.send_message(msg)
-        else:
-            with smtplib.SMTP(host, port, timeout=12) as server:
+        smtp_cls = smtplib.SMTP_SSL if use_ssl else smtplib.SMTP
+        kwargs = {"timeout": 15, "context": context} if use_ssl else {"timeout": 15}
+        with smtp_cls(host, port, **kwargs) as server:
+            if not use_ssl:
                 server.ehlo()
                 server.starttls(context=context)
                 server.ehlo()
-                server.login(user, password)
-                server.send_message(msg)
-        return True, f"Sent via SMTP ({host}:{port}) · ID: {msg['Message-ID']}"
+            server.login(user, password)
+
+            for recipient in recipients:
+                msg = build_message(
+                    to_email=recipient,
+                    subject=subject,
+                    text_body=text_body,
+                    html_body=html_body,
+                    sender_name=sender_name,
+                    sender_email=user,
+                    reply_to=reply_to,
+                    unsubscribe=unsubscribe,
+                )
+                try:
+                    server.send_message(msg)
+                    sent_count += 1
+                except smtplib.SMTPException as exc:
+                    failed.append(recipient)
+                    last_error = str(exc)
     except smtplib.SMTPAuthenticationError:
-        return False, "SMTP authentication failed. Use an App Password if using Gmail."
+        return 0, recipients, (
+            "Gmail login failed. Turn on 2-Step Verification and use a 16-character "
+            "Google App Password in GMAIL_APP_PASSWORD (not your normal Gmail password)."
+        )
     except (smtplib.SMTPException, OSError) as exc:
-        return False, f"SMTP error: {exc}"
+        return sent_count, recipients[sent_count:], f"SMTP connection error: {exc}"
 
-
-def dispatch_email(to_email, subject, text_body, html_body, reply_to, unsubscribe):
-    sender_name = clean_header(os.environ.get("SENDER_NAME", APP_TITLE)) or APP_TITLE
-    sender_email = clean_header(os.environ.get("SENDER_EMAIL", ""))
-    if not is_valid_email(sender_email):
-        return False, "SENDER_EMAIL is missing or invalid."
-    provider = get_provider()
-    if provider == "resend":
-        return send_via_resend(to_email, subject, text_body, html_body, sender_name, sender_email, reply_to, unsubscribe)
-    if provider == "brevo":
-        return send_via_brevo(to_email, subject, text_body, html_body, sender_name, sender_email, reply_to, unsubscribe)
-    return send_via_smtp(to_email, subject, text_body, html_body, sender_name, sender_email, reply_to, unsubscribe)
+    if sent_count:
+        record_sent(sent_count)
+    return sent_count, failed, last_error
 
 
 @app.after_request
@@ -298,7 +306,14 @@ def add_security_headers(response):
 @app.route("/api/health", methods=["GET"])
 def health():
     missing = get_missing_env_vars()
-    return jsonify({"status": "ok", "provider": get_provider(), "configured": not missing, "missing": missing})
+    return jsonify({
+        "status": "ok",
+        "provider": "gmail-smtp",
+        "configured": not missing,
+        "missing": missing,
+        "daily_limit": DAILY_LIMIT,
+        "remaining_today": get_remaining_quota(),
+    })
 
 
 @app.route("/login", methods=["GET", "POST"])
@@ -343,11 +358,12 @@ def logout():
 @login_required
 def index():
     missing = get_missing_env_vars()
-    provider = get_provider()
-    sender_name = clean_header(os.environ.get("SENDER_NAME", APP_TITLE))
-    sender_email = clean_header(os.environ.get("SENDER_EMAIL", "Not configured"))
+    _, port, sender_email, _ = get_gmail_config()
+    sender_name = clean_header(os.environ.get("SENDER_NAME", APP_TITLE)) or APP_TITLE
+    remaining = get_remaining_quota()
+
     form_data = {
-        "to_email": "",
+        "to_emails": "",
         "reply_to": clean_header(os.environ.get("REPLY_TO_EMAIL", "")),
         "subject": "",
         "mode": "plain",
@@ -360,15 +376,17 @@ def index():
         if not verify_csrf():
             flash("Invalid form token. Please refresh.", "error")
             return redirect(url_for("index"))
-        to_email = clean_header(request.form.get("to_email", ""))
+
+        to_emails_raw = request.form.get("to_emails", "").strip()
         reply_to = clean_header(request.form.get("reply_to", ""))
         subject = clean_header(request.form.get("subject", ""))
         mode = request.form.get("mode", "plain").strip()
         message_text = request.form.get("message_text", "").strip()
         message_html = request.form.get("message_html", "").strip()
         unsubscribe = clean_header(request.form.get("unsubscribe", ""))
+
         form_data.update({
-            "to_email": to_email,
+            "to_emails": to_emails_raw,
             "reply_to": reply_to,
             "subject": subject,
             "mode": mode if mode in {"plain", "html"} else "plain",
@@ -377,8 +395,16 @@ def index():
             "unsubscribe": unsubscribe,
         })
 
-        if not is_valid_email(to_email):
-            flash("Please enter a valid recipient email address.", "error")
+        recipients, invalid_emails = parse_recipients(to_emails_raw)
+
+        if invalid_emails:
+            flash(f"Invalid email address(es): {', '.join(invalid_emails[:5])}", "error")
+        elif not recipients:
+            flash("Enter at least one valid recipient email address.", "error")
+        elif len(recipients) > DAILY_LIMIT:
+            flash(f"Maximum {DAILY_LIMIT} recipients allowed per account per day.", "error")
+        elif len(recipients) > remaining:
+            flash(f"Daily cap reached. Only {remaining} email(s) remaining today (limit: {DAILY_LIMIT}/day).", "error")
         elif reply_to and not is_valid_email(reply_to):
             flash("Reply-To email is invalid.", "error")
         elif not subject or len(subject) > 160:
@@ -393,23 +419,39 @@ def index():
                 final_text = message_text or html_to_plain_fallback(message_html)
             else:
                 final_text = message_text
-                final_html = plain_to_clean_html(message_text, subject, sender_name or APP_TITLE)
-            ok, detail = dispatch_email(to_email, subject, final_text, final_html, reply_to, unsubscribe)
-            flash(detail, "success" if ok else "error")
-            if ok:
-                form_data["to_email"] = ""
+                final_html = plain_to_clean_html(message_text, subject, sender_name)
+
+            sent_count, failed, err = send_batch_gmail(
+                recipients=recipients,
+                subject=subject,
+                text_body=final_text,
+                html_body=final_html,
+                reply_to=reply_to,
+                unsubscribe=unsubscribe,
+            )
+            remaining = get_remaining_quota()
+
+            if sent_count and not failed:
+                flash(f"Sent {sent_count} email(s) via Gmail SSL (port {port}). Remaining today: {remaining}/{DAILY_LIMIT}.", "success")
+                form_data["to_emails"] = ""
                 form_data["subject"] = ""
                 form_data["message_text"] = ""
                 form_data["message_html"] = ""
+            elif sent_count and failed:
+                flash(f"Sent {sent_count}, failed {len(failed)} ({', '.join(failed[:5])}). Error: {err}", "warning")
+                form_data["to_emails"] = "\n".join(failed)
+            else:
+                flash(err or "Could not send emails. Check Gmail App Password and settings.", "error")
 
     return render_template(
         "index.html",
         app_title=APP_TITLE,
-        username=session.get("username", "admin"),
-        provider=provider,
+        provider=f"GMAIL SSL:{port}" if port == 465 else f"GMAIL TLS:{port}",
         sender_name=sender_name,
-        sender_email=sender_email,
+        sender_email=sender_email or "Not configured",
         missing_vars=missing,
+        daily_limit=DAILY_LIMIT,
+        remaining_today=remaining,
         csrf_token=get_csrf_token(),
         form_data=form_data,
     )
