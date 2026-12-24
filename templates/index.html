@@ -59,7 +59,7 @@
 
           <div class="field">
             <label for="message_body">Message body</label>
-            <textarea id="message_body" rows="9" required placeholder="Write your clear message for clients..."></textarea>
+            <textarea id="message_body" rows="9" required placeholder="Hi {{ "{{name}}" }}, write your clear, natural message here..."></textarea>
           </div>
 
           <label class="checkbox-row">
@@ -67,7 +67,7 @@
             <span>Message body is HTML</span>
           </label>
 
-          <p class="helper-note">Send only to recipients who agreed to receive your email. Max {{ daily_limit }} emails per account per day.</p>
+          <p class="helper-note" id="quality-note">Tip: Use normal phrasing and avoid shortened links or all-caps subjects for best inbox delivery.</p>
 
           <div class="action-row">
             <button type="submit" class="btn-primary" id="send-all-btn">Send All</button>
@@ -84,9 +84,9 @@
             <h2 id="recipients-heading" class="card-title">Recipients</h2>
             <span class="meta-label" id="found-count">0 found</span>
           </div>
-          <p class="card-sub">Paste email addresses separated by commas or new lines (max {{ daily_limit }} per batch).</p>
+          <p class="card-sub">One per line or comma-separated. Optional: <code>Name &lt;email&gt;</code> for <code>{{ "{{name}}" }}</code>.</p>
 
-          <textarea id="recipients_input" rows="6" class="mono recipients-box" placeholder="person@example.com&#10;another@example.com"></textarea>
+          <textarea id="recipients_input" rows="6" class="mono recipients-box" placeholder="person@example.com&#10;Rahul <rahul@example.com>"></textarea>
 
           <label class="checkbox-row consent-row">
             <input type="checkbox" id="consent_check">
@@ -164,6 +164,7 @@
     const statRemainingEl = document.getElementById("stat-remaining");
     const progressFill = document.getElementById("progress-fill");
     const activityLog = document.getElementById("activity-log");
+    const qualityNoteEl = document.getElementById("quality-note");
 
     let stopRequested = false;
     let activeController = null;
@@ -177,14 +178,14 @@
     function parseRecipients(raw) {
       const seen = new Set();
       const out = [];
-      for (const part of (raw || "").split(/[\s,;]+/)) {
-        const email = part.trim();
-        if (!email) continue;
-        const key = email.toLowerCase();
-        if (!seen.has(key)) {
-          seen.add(key);
-          out.push(email);
-        }
+      for (const part of (raw || "").split(/[\r\n,;]+/)) {
+        const item = part.trim();
+        if (!item) continue;
+        const m = item.match(/<([^<>]+)>/);
+        const key = (m ? m[1] : item).trim().toLowerCase();
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        out.push(item);
       }
       return out;
     }
@@ -195,8 +196,47 @@
       foundCountEl.classList.toggle("is-warn", list.length > DAILY_LIMIT);
     }
 
+    const riskyShorteners = ["bit.ly/", "tinyurl.com/", "goo.gl/", "ow.ly/", "is.gd/"];
+    const spammyPhrases = ["100% free", "act now", "urgent winner", "wire transfer", "claim your prize", "double your money"];
+
+    function updateQualityNote() {
+      const subj = (subjectEl.value || "").trim();
+      const body = (bodyEl.value || "").toLowerCase();
+      const combined = (subj + " " + body).toLowerCase();
+      const tips = [];
+
+      if (subj.length > 6 && subj === subj.toUpperCase() && /[A-Z]/.test(subj)) {
+        tips.push("Avoid ALL CAPS subject");
+      }
+      if ((subj.match(/!/g) || []).length > 1) {
+        tips.push("Reduce exclamation marks");
+      }
+      if (subj.length > 78) {
+        tips.push("Shorter subject (<78 chars) reads better");
+      }
+      const hitShort = riskyShorteners.find((s) => combined.includes(s));
+      if (hitShort) {
+        tips.push("Replace shortened link (" + hitShort + ")");
+      }
+      const hitPhrase = spammyPhrases.find((p) => combined.includes(p));
+      if (hitPhrase) {
+        tips.push('Consider rephrasing "' + hitPhrase + '"');
+      }
+
+      if (tips.length > 0) {
+        qualityNoteEl.textContent = "Pre-send note: " + tips.join(" · ");
+        qualityNoteEl.style.color = "#92400e";
+      } else {
+        qualityNoteEl.textContent = "Clean formatting. Send only to consenting recipients (max " + DAILY_LIMIT + "/day).";
+        qualityNoteEl.style.color = "";
+      }
+    }
+
     recipientsEl.addEventListener("input", updateFoundCount);
+    subjectEl.addEventListener("input", updateQualityNote);
+    bodyEl.addEventListener("input", updateQualityNote);
     updateFoundCount();
+    updateQualityNote();
 
     function setStats(total, sent, failed) {
       const remaining = Math.max(0, total - sent - failed);
