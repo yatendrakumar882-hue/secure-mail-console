@@ -5,6 +5,7 @@ import re
 import secrets
 import smtplib
 import ssl
+import time
 from datetime import datetime, timezone
 from email.message import EmailMessage
 from email.utils import formataddr, formatdate, make_msgid
@@ -108,34 +109,17 @@ def login_required(view):
     return wrapped
 
 
-def plain_to_clean_html(text: str, subject: str, sender_name: str) -> str:
+def ensure_html_document(raw_html: str, subject: str) -> str:
+    if "<html" in raw_html.lower():
+        return raw_html
     safe_subject = html.escape(subject)
-    safe_sender = html.escape(sender_name)
-    paragraphs = [p.strip() for p in text.replace("\r\n", "\n").split("\n\n") if p.strip()]
-    body_html = "".join(
-        f'<p style="margin:0 0 14px 0;line-height:1.6;color:#1f2937;">'
-        f'{html.escape(p).replace(chr(10), "<br>")}</p>'
-        for p in paragraphs
-    ) or f'<p style="margin:0;line-height:1.6;color:#1f2937;">{html.escape(text)}</p>'
-
-    return f"""<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>{safe_subject}</title>
-</head>
-<body style="margin:0;padding:24px 16px;background-color:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
-  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width:600px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:8px;">
-    <tr>
-      <td style="padding:26px 26px 18px 26px;font-size:15px;">{body_html}</td>
-    </tr>
-    <tr>
-      <td style="padding:12px 26px 20px 26px;border-top:1px solid #f1f5f9;font-size:12px;color:#64748b;">Sent by {safe_sender}</td>
-    </tr>
-  </table>
-</body>
-</html>"""
+    return (
+        f"<!doctype html>\n"
+        f'<html lang="en">\n'
+        f'<head><meta charset="utf-8"><title>{safe_subject}</title></head>\n'
+        f"<body>\n{raw_html}\n</body>\n"
+        f"</html>"
+    )
 
 
 def html_to_plain_fallback(raw_html: str) -> str:
@@ -148,23 +132,30 @@ def html_to_plain_fallback(raw_html: str) -> str:
 def build_message(
     to_email: str,
     subject: str,
-    text_body: str,
-    html_body: str,
+    body_text: str,
     sender_name: str,
     sender_email: str,
+    is_html: bool,
 ) -> EmailMessage:
-    sender_domain = sender_email.split("@")[-1] if "@" in sender_email else "gmail.com"
+    sender_domain = sender_email.split("@")[-1].lower() if "@" in sender_email else ""
     msg = EmailMessage()
-    msg["From"] = formataddr((sender_name, sender_email))
+    msg["From"] = formataddr((sender_name, sender_email)) if sender_name != sender_email else sender_email
     msg["To"] = to_email
     msg["Subject"] = subject
     msg["Date"] = formatdate(localtime=False)
-    msg["Message-ID"] = make_msgid(domain=sender_domain)
-    msg["MIME-Version"] = "1.0"
-    msg["Auto-Submitted"] = "no"
-    msg["Reply-To"] = sender_email
-    msg.set_content(text_body, subtype="plain", charset="utf-8")
-    msg.add_alternative(html_body, subtype="html", charset="utf-8")
+    # For @gmail.com / @googlemail.com, let Gmail's SMTP server generate the authentic
+    # Message-ID and DKIM signature. Only add Message-ID manually for custom domains.
+    if sender_domain and sender_domain not in {"gmail.com", "googlemail.com"}:
+        msg["Message-ID"] = make_msgid(domain=sender_domain)
+
+    if is_html:
+        plain_fallback = html_to_plain_fallback(body_text) or body_text
+        msg.set_content(plain_fallback, subtype="plain", charset="utf-8")
+        msg.add_alternative(ensure_html_document(body_text, subject), subtype="html", charset="utf-8")
+    else:
+        normalized_text = body_text.replace("\r\n", "\n").strip()
+        msg.set_content(normalized_text, subtype="plain", charset="utf-8")
+
     return msg
 
 
@@ -295,13 +286,6 @@ def api_send():
     allowed_recipients = recipients[:remaining]
     skipped_recipients = recipients[remaining:]
 
-    if is_html:
-        final_html = body
-        final_text = html_to_plain_fallback(body) or body
-    else:
-        final_text = body
-        final_html = plain_to_clean_html(body, subject, sender_name)
-
     host = os.environ.get("SMTP_HOST", "smtp.gmail.com").strip() or "smtp.gmail.com"
     try:
         port = int(os.environ.get("SMTP_PORT", "465").strip() or "465")
@@ -324,17 +308,17 @@ def api_send():
                 server.ehlo()
             server.login(gmail_user, app_password)
 
-            for recipient in allowed_recipients:
+            for idx, recipient in enumerate(allowed_recipients):
                 if not is_valid_email(recipient):
                     results.append({"email": recipient, "ok": False, "detail": "Invalid email format"})
                     continue
                 msg = build_message(
                     to_email=recipient,
                     subject=subject,
-                    text_body=final_text,
-                    html_body=final_html,
+                    body_text=body,
                     sender_name=sender_name,
                     sender_email=gmail_user,
+                    is_html=is_html,
                 )
                 try:
                     server.send_message(msg)
@@ -342,6 +326,8 @@ def api_send():
                     results.append({"email": recipient, "ok": True, "detail": "Sent"})
                 except smtplib.SMTPException as exc:
                     results.append({"email": recipient, "ok": False, "detail": str(exc)[:140]})
+                if idx < len(allowed_recipients) - 1:
+                    time.sleep(0.3)
     except smtplib.SMTPAuthenticationError:
         fatal_error = (
             "Gmail authentication failed. Enable 2-Step Verification and use your "
