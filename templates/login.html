@@ -1,27 +1,64 @@
-
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Sign in · Bulk Email Sender</title>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Sign In · {{ app_title }}</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
-<body class="login-page">
-  <main class="login-card">
-    <div class="app-title">➤ Bulk Email Sender</div>
-    <p>Sign in to continue to your workspace.</p>
+<body class="page-auth">
+  <main class="auth-shell">
+    <section class="auth-card" aria-labelledby="login-heading">
+      <div class="auth-brand">
+        <span class="brand-mark" aria-hidden="true">M</span>
+        <div>
+          <h1 id="login-heading" class="auth-title">{{ app_title }}</h1>
+          <p class="auth-subtitle">Sign in to send authenticated email</p>
+        </div>
+      </div>
 
-    {% if error %}
-      <div class="error">{{ error }}</div>
-    {% endif %}
+      {% if not auth_configured %}
+      <div class="alert alert-warning" role="alert">
+        <strong>Setup required:</strong> Add <code>ADMIN_USERNAME</code>, <code>ADMIN_PASSWORD</code>, and <code>SECRET_KEY</code> in Vercel Environment Variables.
+      </div>
+      {% endif %}
 
-    <form method="post" action="{{ url_for('login') }}">
-      <label for="password">Workspace Password</label>
-      <input id="password" name="password" type="password"
-             placeholder="Enter password" autocomplete="current-password" required>
-      <button class="primary-btn" type="submit">Sign in ›</button>
-    </form>
+      {% with messages = get_flashed_messages(with_categories=true) %}
+        {% if messages %}
+          {% for category, message in messages %}
+            <div class="alert alert-{{ category }}" role="alert">{{ message }}</div>
+          {% endfor %}
+        {% endif %}
+      {% endwith %}
+
+      <form method="post" action="{{ url_for('login') }}" class="stack" autocomplete="on">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <div class="field">
+          <label for="username">Username</label>
+          <input id="username" name="username" type="text" required autocomplete="username" placeholder="admin">
+        </div>
+        <div class="field">
+          <label for="password">Password</label>
+          <div class="password-row">
+            <input id="password" name="password" type="password" required autocomplete="current-password" placeholder="Enter console password">
+            <button type="button" class="btn-ghost-inline" id="toggle-pw">Show</button>
+          </div>
+        </div>
+        <button type="submit" class="btn-primary btn-full">Sign in</button>
+      </form>
+      <p class="auth-foot">Protected session · HTTPS cookies enabled on Vercel</p>
+    </section>
   </main>
+  <script>
+    const toggleBtn = document.getElementById("toggle-pw");
+    const pwInput = document.getElementById("password");
+    if (toggleBtn && pwInput) {
+      toggleBtn.addEventListener("click", () => {
+        const isHidden = pwInput.type === "password";
+        pwInput.type = isHidden ? "text" : "password";
+        toggleBtn.textContent = isHidden ? "Hide" : "Show";
+      });
+    }
+  </script>
 </body>
 </html>
