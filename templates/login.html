@@ -13,13 +13,13 @@
         <span class="brand-mark" aria-hidden="true">M</span>
         <div>
           <h1 id="login-heading" class="auth-title">{{ app_title }}</h1>
-          <p class="auth-subtitle">Sign in to send authenticated email</p>
+          <p class="auth-subtitle">Enter password to open console</p>
         </div>
       </div>
 
       {% if not auth_configured %}
       <div class="alert alert-warning" role="alert">
-        <strong>Setup required:</strong> Add <code>ADMIN_USERNAME</code>, <code>ADMIN_PASSWORD</code>, and <code>SECRET_KEY</code> in Vercel Environment Variables.
+        <strong>Setup required:</strong> Add <code>LOGIN_PASSWORD</code> and <code>SESSION_SECRET</code> in Vercel Environment Variables.
       </div>
       {% endif %}
 
@@ -34,21 +34,19 @@
       <form method="post" action="{{ url_for('login') }}" class="stack" autocomplete="on">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <div class="field">
-          <label for="username">Username</label>
-          <input id="username" name="username" type="text" required autocomplete="username" placeholder="admin">
-        </div>
-        <div class="field">
           <label for="password">Password</label>
           <div class="password-row">
-            <input id="password" name="password" type="password" required autocomplete="current-password" placeholder="Enter console password">
+            <input id="password" name="password" type="password" required autocomplete="current-password" placeholder="Enter password" autofocus>
             <button type="button" class="btn-ghost-inline" id="toggle-pw">Show</button>
           </div>
         </div>
-        <button type="submit" class="btn-primary btn-full">Sign in</button>
+        <button type="submit" class="btn-primary btn-full">Open console</button>
       </form>
+
       <p class="auth-foot">Protected session · HTTPS cookies enabled on Vercel</p>
     </section>
   </main>
+
   <script>
     const toggleBtn = document.getElementById("toggle-pw");
     const pwInput = document.getElementById("password");
