@@ -9,160 +9,344 @@
 <body class="page-app">
   <header class="topbar">
     <div class="topbar-inner">
-      <div class="brand-inline">
-        <span class="brand-mark brand-mark-sm" aria-hidden="true">M</span>
-        <span class="brand-name">{{ app_title }}</span>
+      <div>
+        <p class="topbar-kicker">MAIL OPERATIONS</p>
+        <h1 class="topbar-title">{{ app_title }}</h1>
       </div>
-      <div class="topbar-meta">
-        <span class="meta-text">{{ provider }}</span>
-        <span class="meta-sep" aria-hidden="true">·</span>
-        <span class="meta-text">Left today: <strong>{{ remaining_today }} / {{ daily_limit }}</strong></span>
-        <form method="post" action="{{ url_for('logout') }}">
-          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-          <button type="submit" class="btn-outline">Sign out</button>
-        </form>
-      </div>
+      <form method="post" action="{{ url_for('logout') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="btn-logout">Log out</button>
+      </form>
     </div>
   </header>
 
   <main class="container">
-    {% if missing_vars %}
-    <div class="alert alert-warning" role="alert">
-      <strong>Missing Vercel Environment Variables:</strong>
-      Add <code>{{ missing_vars | join(', ') }}</code> in Project Settings → Environment Variables, then redeploy.
-    </div>
-    {% endif %}
-
-    {% with messages = get_flashed_messages(with_categories=true) %}
-      {% if messages %}
-        {% for category, message in messages %}
-          <div class="alert alert-{{ category }}" role="alert">{{ message }}</div>
-        {% endfor %}
-      {% endif %}
-    {% endwith %}
-
-    <div class="layout-grid">
-      <section class="panel" aria-labelledby="compose-heading">
-        <div class="panel-head">
-          <h1 id="compose-heading">Compose message</h1>
-          <p>Sends individual multipart emails (max {{ daily_limit }}/day) over one fast Gmail SSL connection.</p>
+    <div class="workspace-grid">
+      <section class="card" aria-labelledby="compose-heading">
+        <div class="card-head">
+          <div>
+            <p class="kicker">MESSAGE BUILDER</p>
+            <h2 id="compose-heading" class="card-title">Compose email</h2>
+          </div>
+          <span class="meta-label">Gmail SMTP</span>
         </div>
 
-        <form method="post" action="{{ url_for('index') }}" class="stack" id="mail-form">
-          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-          <input type="hidden" name="mode" id="mode-input" value="{{ form_data.mode }}">
-
-          <div class="field">
-            <div class="label-row">
-              <label for="to_emails">Recipient emails (1 per line or comma-separated)</label>
-              <span class="hint" id="recipient-count">0 / {{ daily_limit }}</span>
+        <form id="compose-form" class="stack" autocomplete="off">
+          <div class="row-2">
+            <div class="field">
+              <label for="sender_name">Sender Name</label>
+              <input id="sender_name" type="text" placeholder="Your name or business" value="{{ default_sender }}">
             </div>
-            <textarea id="to_emails" name="to_emails" rows="4" required class="mono textarea-sm" placeholder="user1@example.com&#10;user2@example.com">{{ form_data.to_emails }}</textarea>
+            <div class="field">
+              <label for="gmail_user">Your Gmail</label>
+              <input id="gmail_user" type="email" required placeholder="you@gmail.com" value="{{ default_gmail }}">
+            </div>
           </div>
 
           <div class="row-2">
             <div class="field">
-              <div class="label-row">
-                <label for="subject">Subject</label>
-                <span class="hint" id="subject-count">0 / 160</span>
+              <label for="app_password">App Password</label>
+              <div class="password-row">
+                <input id="app_password" type="password" placeholder="{% if has_env_app_pw %}Saved in Vercel (or type to override){% else %}16-character App Password{% endif %}">
+                <button type="button" class="btn-ghost-inline" id="toggle-app-pw">Show</button>
               </div>
-              <input id="subject" name="subject" type="text" required maxlength="160" placeholder="Your update" value="{{ form_data.subject }}">
             </div>
             <div class="field">
-              <label for="reply_to">Reply-To (optional)</label>
-              <input id="reply_to" name="reply_to" type="email" placeholder="yourname@gmail.com" value="{{ form_data.reply_to }}">
+              <label for="email_subject">Email Subject</label>
+              <input id="email_subject" type="text" required maxlength="160" placeholder="Email subject">
             </div>
           </div>
 
-          <div class="mode-switch" role="tablist" aria-label="Message format">
-            <button type="button" role="tab" class="mode-btn {% if form_data.mode != 'html' %}active{% endif %}" data-mode="plain">Plain text + Auto HTML</button>
-            <button type="button" role="tab" class="mode-btn {% if form_data.mode == 'html' %}active{% endif %}" data-mode="html">Custom HTML + Plain text</button>
-          </div>
-
           <div class="field">
-            <label for="message_text">Message body</label>
-            <textarea id="message_text" name="message_text" rows="7" placeholder="Write a clear message...">{{ form_data.message_text }}</textarea>
+            <label for="message_body">Message body</label>
+            <textarea id="message_body" rows="9" required placeholder="Write your clear message for clients..."></textarea>
           </div>
 
-          <div class="field {% if form_data.mode != 'html' %}hidden{% endif %}" id="html-group">
-            <label for="message_html">Custom HTML body</label>
-            <textarea id="message_html" name="message_html" rows="7" class="mono" placeholder="<p>Hello,</p><p>Here is your update.</p>">{{ form_data.message_html }}</textarea>
+          <label class="checkbox-row">
+            <input type="checkbox" id="is_html">
+            <span>Message body is HTML</span>
+          </label>
+
+          <p class="helper-note">Send only to recipients who agreed to receive your email. Max {{ daily_limit }} emails per account per day.</p>
+
+          <div class="action-row">
+            <button type="submit" class="btn-primary" id="send-all-btn">Send All</button>
+            <button type="button" class="btn-secondary" id="stop-btn" disabled>Stop Sending</button>
           </div>
 
-          <div class="field">
-            <label for="unsubscribe">List-Unsubscribe header (optional)</label>
-            <input id="unsubscribe" name="unsubscribe" type="text" placeholder="mailto:yourname@gmail.com?subject=Unsubscribe" value="{{ form_data.unsubscribe }}">
-          </div>
-
-          <div class="form-actions">
-            <button type="submit" class="btn-primary" id="send-btn" {% if remaining_today == 0 %}disabled{% endif %}>Send via Gmail</button>
-            <span class="hint">From: {{ sender_name }} &lt;{{ sender_email }}&gt;</span>
-          </div>
+          <div class="status-bar" id="status-bar">Ready to send.</div>
         </form>
       </section>
 
-      <aside class="side-stack">
-        <section class="panel panel-tight">
-          <h2>Gmail account status</h2>
-          <dl class="kv-list">
-            <div><dt>Connection</dt><dd>{{ provider }}</dd></div>
-            <div><dt>Sender</dt><dd class="mono-sm">{{ sender_email }}</dd></div>
-            <div><dt>Daily cap</dt><dd>{{ daily_limit }} emails</dd></div>
-            <div><dt>Remaining</dt><dd>{{ remaining_today }} / {{ daily_limit }}</dd></div>
-            <div><dt>Config</dt><dd>{% if missing_vars %}Incomplete{% else %}Ready{% endif %}</dd></div>
-          </dl>
+      <div class="right-stack">
+        <section class="card" aria-labelledby="recipients-heading">
+          <div class="card-head">
+            <h2 id="recipients-heading" class="card-title">Recipients</h2>
+            <span class="meta-label" id="found-count">0 found</span>
+          </div>
+          <p class="card-sub">Paste email addresses separated by commas or new lines (max {{ daily_limit }} per batch).</p>
+
+          <textarea id="recipients_input" rows="6" class="mono recipients-box" placeholder="person@example.com&#10;another@example.com"></textarea>
+
+          <label class="checkbox-row consent-row">
+            <input type="checkbox" id="consent_check">
+            <span>I confirm these recipients agreed to receive this email.</span>
+          </label>
         </section>
 
-        <section class="panel panel-tight">
-          <h2>Gmail App Password checklist</h2>
-          <ul class="dns-list">
-            <li>Turn on <strong>2-Step Verification</strong> on Google Account.</li>
-            <li>Create a 16-char <strong>App Password</strong> for Mail.</li>
-            <li>Save <code>GMAIL_USER</code> and <code>GMAIL_APP_PASSWORD</code> in Vercel.</li>
-            <li>Spaces in App Password are stripped automatically.</li>
-          </ul>
-          <p class="side-note" style="margin-top:10px;">Note: on Vercel serverless, the in-memory daily counter resets on cold starts.</p>
+        <section class="card" aria-labelledby="progress-heading">
+          <div class="card-head">
+            <div>
+              <p class="kicker">LIVE STATUS</p>
+              <h2 id="progress-heading" class="card-title">Progress monitor</h2>
+            </div>
+            <span class="meta-label" id="live-state">Ready</span>
+          </div>
+
+          <div class="stats-grid">
+            <div class="stat-box">
+              <span class="stat-label">TOTAL</span>
+              <span class="stat-value" id="stat-total">0</span>
+            </div>
+            <div class="stat-box">
+              <span class="stat-label">SENT</span>
+              <span class="stat-value stat-sent" id="stat-sent">0</span>
+            </div>
+            <div class="stat-box">
+              <span class="stat-label">FAILED</span>
+              <span class="stat-value stat-failed" id="stat-failed">0</span>
+            </div>
+            <div class="stat-box">
+              <span class="stat-label">REMAINING</span>
+              <span class="stat-value" id="stat-remaining">0</span>
+            </div>
+          </div>
+
+          <div class="progress-track" aria-hidden="true">
+            <div class="progress-fill" id="progress-fill"></div>
+          </div>
+
+          <div class="log-wrap">
+            <h3 class="log-title">Activity log</h3>
+            <div class="activity-log" id="activity-log">
+              <p class="log-empty">Sending results will appear here.</p>
+            </div>
+          </div>
         </section>
-      </aside>
+      </div>
     </div>
   </main>
 
   <script>
-    const maxDaily = {{ daily_limit }};
-    const modeInput = document.getElementById("mode-input");
-    const modeButtons = document.querySelectorAll(".mode-btn");
-    const htmlGroup = document.getElementById("html-group");
-    const toInput = document.getElementById("to_emails");
-    const recipientCount = document.getElementById("recipient-count");
-    const subjectInput = document.getElementById("subject");
-    const subjectCount = document.getElementById("subject-count");
-    const form = document.getElementById("mail-form");
-    const sendBtn = document.getElementById("send-btn");
+    const CSRF_TOKEN = {{ csrf_token | tojson }};
+    const DAILY_LIMIT = {{ daily_limit }};
+    const CHUNK_SIZE = {{ chunk_size }};
+    const HAS_ENV_APP_PW = {{ has_env_app_pw | tojson }};
 
-    modeButtons.forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const mode = btn.dataset.mode;
-        modeInput.value = mode;
-        modeButtons.forEach((b) => b.classList.toggle("active", b.dataset.mode === mode));
-        htmlGroup.classList.toggle("hidden", mode !== "html");
-      });
+    const form = document.getElementById("compose-form");
+    const senderNameEl = document.getElementById("sender_name");
+    const gmailUserEl = document.getElementById("gmail_user");
+    const appPasswordEl = document.getElementById("app_password");
+    const toggleAppPw = document.getElementById("toggle-app-pw");
+    const subjectEl = document.getElementById("email_subject");
+    const bodyEl = document.getElementById("message_body");
+    const isHtmlEl = document.getElementById("is_html");
+    const recipientsEl = document.getElementById("recipients_input");
+    const consentEl = document.getElementById("consent_check");
+    const foundCountEl = document.getElementById("found-count");
+    const sendAllBtn = document.getElementById("send-all-btn");
+    const stopBtn = document.getElementById("stop-btn");
+    const statusBar = document.getElementById("status-bar");
+    const liveStateEl = document.getElementById("live-state");
+    const statTotalEl = document.getElementById("stat-total");
+    const statSentEl = document.getElementById("stat-sent");
+    const statFailedEl = document.getElementById("stat-failed");
+    const statRemainingEl = document.getElementById("stat-remaining");
+    const progressFill = document.getElementById("progress-fill");
+    const activityLog = document.getElementById("activity-log");
+
+    let stopRequested = false;
+    let activeController = null;
+
+    toggleAppPw.addEventListener("click", () => {
+      const hidden = appPasswordEl.type === "password";
+      appPasswordEl.type = hidden ? "text" : "password";
+      toggleAppPw.textContent = hidden ? "Hide" : "Show";
     });
 
-    const updateCounts = () => {
-      const items = (toInput.value || "").split(/[\s,;]+/).map((s) => s.trim().toLowerCase()).filter(Boolean);
-      const uniqueCount = new Set(items).size;
-      recipientCount.textContent = uniqueCount + " / " + maxDaily;
-      recipientCount.style.color = uniqueCount > maxDaily ? "#991b1b" : "";
-      subjectCount.textContent = (subjectInput.value || "").length + " / 160";
-    };
+    function parseRecipients(raw) {
+      const seen = new Set();
+      const out = [];
+      for (const part of (raw || "").split(/[\s,;]+/)) {
+        const email = part.trim();
+        if (!email) continue;
+        const key = email.toLowerCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          out.push(email);
+        }
+      }
+      return out;
+    }
 
-    toInput.addEventListener("input", updateCounts);
-    subjectInput.addEventListener("input", updateCounts);
-    updateCounts();
+    function updateFoundCount() {
+      const list = parseRecipients(recipientsEl.value);
+      foundCountEl.textContent = list.length + " found";
+      foundCountEl.classList.toggle("is-warn", list.length > DAILY_LIMIT);
+    }
 
-    form.addEventListener("submit", () => {
-      sendBtn.disabled = true;
-      sendBtn.textContent = "Sending...";
+    recipientsEl.addEventListener("input", updateFoundCount);
+    updateFoundCount();
+
+    function setStats(total, sent, failed) {
+      const remaining = Math.max(0, total - sent - failed);
+      statTotalEl.textContent = String(total);
+      statSentEl.textContent = String(sent);
+      statFailedEl.textContent = String(failed);
+      statRemainingEl.textContent = String(remaining);
+      const pct = total > 0 ? Math.round(((sent + failed) / total) * 100) : 0;
+      progressFill.style.width = pct + "%";
+    }
+
+    function appendLog(email, ok, detail) {
+      const empty = activityLog.querySelector(".log-empty");
+      if (empty) empty.remove();
+      const row = document.createElement("div");
+      row.className = "log-row " + (ok ? "log-ok" : "log-err");
+      const time = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+      const left = document.createElement("span");
+      left.className = "log-email";
+      left.textContent = time + " · " + email;
+      const right = document.createElement("span");
+      right.className = "log-detail";
+      right.textContent = detail;
+      row.appendChild(left);
+      row.appendChild(right);
+      activityLog.prepend(row);
+    }
+
+    function setStatus(text, tone) {
+      statusBar.textContent = text;
+      statusBar.className = "status-bar" + (tone ? " " + tone : "");
+    }
+
+    stopBtn.addEventListener("click", () => {
+      stopRequested = true;
+      if (activeController) activeController.abort();
+      liveStateEl.textContent = "Stopping";
+      setStatus("Stopping after current request...", "warn");
+    });
+
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const gmailUser = gmailUserEl.value.trim();
+      const appPassword = appPasswordEl.value.replace(/\s+/g, "").trim();
+      const senderName = senderNameEl.value.trim() || gmailUser;
+      const subject = subjectEl.value.trim();
+      const body = bodyEl.value.trim();
+      const isHtml = isHtmlEl.checked;
+      const recipients = parseRecipients(recipientsEl.value);
+
+      if (!gmailUser) return setStatus("Enter your Gmail address.", "err");
+      if (!appPassword && !HAS_ENV_APP_PW) return setStatus("Enter your 16-character Google App Password.", "err");
+      if (!subject) return setStatus("Enter an email subject.", "err");
+      if (!body) return setStatus("Enter a message body.", "err");
+      if (recipients.length === 0) return setStatus("Paste at least one recipient email address.", "err");
+      if (recipients.length > DAILY_LIMIT) {
+        return setStatus("Maximum " + DAILY_LIMIT + " recipients allowed per account per day. Found " + recipients.length + ".", "err");
+      }
+      if (!consentEl.checked) {
+        return setStatus("Please confirm these recipients agreed to receive this email.", "err");
+      }
+
+      stopRequested = false;
+      sendAllBtn.disabled = true;
+      stopBtn.disabled = false;
+      liveStateEl.textContent = "Sending";
+      activityLog.innerHTML = "";
+
+      let sent = 0;
+      let failed = 0;
+      const total = recipients.length;
+      setStats(total, 0, 0);
+      setStatus("Connecting to Gmail SMTP and sending...", "");
+
+      for (let i = 0; i < total; i += CHUNK_SIZE) {
+        if (stopRequested) break;
+        const chunk = recipients.slice(i, i + CHUNK_SIZE);
+        activeController = new AbortController();
+
+        try {
+          const resp = await fetch("/api/send", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "X-CSRF-Token": CSRF_TOKEN,
+            },
+            body: JSON.stringify({
+              sender_name: senderName,
+              gmail_user: gmailUser,
+              app_password: appPassword,
+              subject,
+              body,
+              is_html: isHtml,
+              recipients: chunk,
+              consent_confirmed: true,
+            }),
+            signal: activeController.signal,
+          });
+
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok && (!data.results || data.results.length === 0)) {
+            const errMsg = data.error || "Request failed (" + resp.status + ").";
+            failed += total - sent - failed;
+            appendLog("System", false, errMsg);
+            setStats(total, sent, failed);
+            setStatus(errMsg, "err");
+            liveStateEl.textContent = "Error";
+            break;
+          }
+
+          for (const item of data.results || []) {
+            if (item.ok) sent += 1;
+            else failed += 1;
+            appendLog(item.email, Boolean(item.ok), item.detail || (item.ok ? "Sent" : "Failed"));
+          }
+          setStats(total, sent, failed);
+          setStatus(
+            "Progress: " + (sent + failed) + " / " + total + " processed" +
+            (typeof data.remaining_today === "number" ? " · Daily left: " + data.remaining_today + "/" + DAILY_LIMIT : ""),
+            ""
+          );
+
+          if (data.fatal) {
+            setStatus(data.error || "Stopped due to SMTP error.", "err");
+            liveStateEl.textContent = "Error";
+            break;
+          }
+        } catch (err) {
+          if (err && err.name === "AbortError") {
+            setStatus("Stopped by user. Sent: " + sent + ", Failed: " + failed + ".", "warn");
+            liveStateEl.textContent = "Stopped";
+          } else {
+            setStatus("Network error while sending.", "err");
+            liveStateEl.textContent = "Error";
+          }
+          break;
+        }
+      }
+
+      if (!stopRequested && liveStateEl.textContent === "Sending") {
+        liveStateEl.textContent = "Done";
+        setStatus(
+          "Completed. Sent: " + sent + " · Failed: " + failed + " of " + total + ".",
+          failed === 0 ? "ok" : "warn"
+        );
+      }
+
+      activeController = null;
+      sendAllBtn.disabled = false;
+      stopBtn.disabled = true;
     });
   </script>
 </body>
