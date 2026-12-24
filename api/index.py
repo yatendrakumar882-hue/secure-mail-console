@@ -1,663 +1,412 @@
-# api/index.py
-
+import html
+import hmac
 import os
 import re
-import ssl
-import json
-import hmac
-import html
-import time
-import smtplib
-import logging
 import secrets
-import threading
-
-from pathlib import Path
-from datetime import timedelta
-from concurrent.futures import ThreadPoolExecutor, as_completed
+import smtplib
+import ssl
 from email.message import EmailMessage
-from email.utils import formataddr, make_msgid, formatdate
+from email.utils import formataddr, formatdate, make_msgid
+from functools import wraps
+from urllib.parse import urlparse
 
+import requests
+from dotenv import load_dotenv
 from flask import (
     Flask,
-    request,
-    render_template,
-    redirect,
-    url_for,
+    flash,
     jsonify,
+    redirect,
+    render_template,
+    request,
     session,
-    Response,
+    url_for,
 )
 
+load_dotenv()
 
-# =====================================================
-# FLASK CONFIGURATION
-# =====================================================
-
-BASE_DIR = Path(__file__).resolve().parent.parent
-
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 app = Flask(
     __name__,
-    template_folder=str(BASE_DIR / "templates"),
-    static_folder=str(BASE_DIR / "static"),
-    static_url_path="/static",
+    template_folder=os.path.join(BASE_DIR, "templates"),
+    static_folder=os.path.join(BASE_DIR, "static"),
 )
 
-# Vercel Python entrypoint
-handler = app
-
-logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger(__name__)
-
-
-# =====================================================
-# SECURITY
-# =====================================================
-
-SESSION_SECRET = os.environ.get("SESSION_SECRET", "").strip()
-LOGIN_PASSWORD = os.environ.get("LOGIN_PASSWORD", "").strip()
-
-if len(SESSION_SECRET) < 32:
-    logger.error(
-        "SESSION_SECRET is missing or shorter than 32 characters. "
-        "Set a stable secret in Vercel Environment Variables."
-    )
-    SESSION_SECRET = secrets.token_hex(32)
-
-app.secret_key = SESSION_SECRET
-
-app.config.update(
-    SESSION_COOKIE_SECURE=True,
-    SESSION_COOKIE_HTTPONLY=True,
-    SESSION_COOKIE_SAMESITE="Lax",
-    PERMANENT_SESSION_LIFETIME=timedelta(hours=1),
-    MAX_CONTENT_LENGTH=1_000_000,
+_configured_secret = os.environ.get("SECRET_KEY", "").strip()
+app.config["SECRET_KEY"] = _configured_secret or secrets.token_hex(32)
+app.config["SESSION_COOKIE_HTTPONLY"] = True
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+app.config["SESSION_COOKIE_SECURE"] = bool(
+    os.environ.get("VERCEL") or os.environ.get("HTTPS", "").lower() == "true"
 )
+app.config["MAX_CONTENT_LENGTH"] = 512 * 1024
+
+EMAIL_REGEX = re.compile(r"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$")
+TAG_STRIP_REGEX = re.compile(r"<[^>]+>")
+APP_TITLE = os.environ.get("APP_TITLE", "Secure Mail Console").strip() or "Secure Mail Console"
 
 
-# =====================================================
-# SMTP AND SENDING SETTINGS
-# =====================================================
-
-SMTP_HOST = "smtp.gmail.com"
-SMTP_PORT = 465
-SMTP_TIMEOUT = 20
-
-MAX_RECIPIENTS = 25
-MAX_PARALLEL_SENDS = 2
-SEND_DELAY_SECONDS = 0.1
-
-_pacing_lock = threading.Lock()
-_last_send_started = 0.0
+def clean_header(value: str) -> str:
+    return (value or "").replace("\r", "").replace("\n", "").strip()
 
 
-# =====================================================
-# EMAIL VALIDATION
-# =====================================================
-
-EMAIL_RE = re.compile(
-    r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+"
-    r"@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$"
-)
+def is_valid_email(address: str) -> bool:
+    return bool(address and len(address) <= 254 and EMAIL_REGEX.match(address))
 
 
-def clean(value, limit=250):
-    value = str(value or "")
-    value = value.replace("\r", " ").replace("\n", " ")
-    return value.strip()[:limit]
+def get_provider() -> str:
+    provider = os.environ.get("EMAIL_PROVIDER", "resend").strip().lower()
+    return provider if provider in {"resend", "brevo", "smtp"} else "resend"
 
 
-def valid_email(value):
-    if not isinstance(value, str):
-        return False
+def get_missing_env_vars() -> list[str]:
+    missing: list[str] = []
+    if not _configured_secret:
+        missing.append("SECRET_KEY")
+    if not os.environ.get("ADMIN_USERNAME", "").strip():
+        missing.append("ADMIN_USERNAME")
+    if not os.environ.get("ADMIN_PASSWORD", "").strip():
+        missing.append("ADMIN_PASSWORD")
+    if not is_valid_email(os.environ.get("SENDER_EMAIL", "").strip()):
+        missing.append("SENDER_EMAIL")
 
-    value = value.strip()
-
-    return (
-        len(value) <= 254
-        and bool(EMAIL_RE.fullmatch(value))
-    )
-
-
-def logged_in():
-    return session.get("authenticated") is True
-
-
-def error(message, status=400):
-    return jsonify({
-        "success": False,
-        "message": message,
-    }), status
-
-
-def event_line(data):
-    return json.dumps(
-        data,
-        ensure_ascii=False,
-    ) + "\n"
+    provider = get_provider()
+    if provider == "resend" and not os.environ.get("RESEND_API_KEY", "").strip():
+        missing.append("RESEND_API_KEY")
+    elif provider == "brevo" and not os.environ.get("BREVO_API_KEY", "").strip():
+        missing.append("BREVO_API_KEY")
+    elif provider == "smtp":
+        for key in ("SMTP_HOST", "SMTP_USER", "SMTP_PASSWORD"):
+            if not os.environ.get(key, "").strip():
+                missing.append(key)
+    return missing
 
 
-# =====================================================
-# HTML TO PLAIN TEXT
-# =====================================================
-
-def html_to_text(value):
-    value = str(value or "")
-
-    value = re.sub(
-        r"(?i)<\s*br\s*/?\s*>",
-        "\n",
-        value,
-    )
-
-    value = re.sub(
-        r"(?i)</\s*(p|div|li|h[1-6]|tr)\s*>",
-        "\n",
-        value,
-    )
-
-    value = re.sub(
-        r"(?i)<\s*li\b[^>]*>",
-        "- ",
-        value,
-    )
-
-    value = re.sub(r"<[^>]*>", " ", value)
-    value = html.unescape(value)
-    value = re.sub(r"[ \t]+", " ", value)
-    value = re.sub(r" *\n *", "\n", value)
-    value = re.sub(r"\n{3,}", "\n\n", value)
-
-    return value.strip()
+def get_csrf_token() -> str:
+    token = session.get("csrf_token")
+    if not token:
+        token = secrets.token_urlsafe(32)
+        session["csrf_token"] = token
+    return token
 
 
-# =====================================================
-# RECIPIENT NORMALIZATION
-# =====================================================
-
-def normalize_recipient(item):
-    if isinstance(item, str):
-        item = {"email": item}
-
-    if not isinstance(item, dict):
-        return None
-
-    address = str(item.get("email", "")).strip().lower()
-
-    if not valid_email(address):
-        return None
-
-    recipient = {"email": address}
-
-    for key in (
-        "name",
-        "hi",
-        "hello",
-        "thanks",
-        "ref_code",
-    ):
-        recipient[key] = clean(item.get(key, ""), 150)
-
-    return recipient
+def verify_csrf() -> bool:
+    expected = session.get("csrf_token", "")
+    submitted = request.form.get("csrf_token", "")
+    return bool(expected and submitted and hmac.compare_digest(expected, submitted))
 
 
-# =====================================================
-# PERSONALIZATION
-# =====================================================
+def login_required(view):
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        if not session.get("authenticated"):
+            return redirect(url_for("login"))
+        return view(*args, **kwargs)
+    return wrapped
 
-def personalize(value, recipient):
-    result = str(value or "")
 
-    for key in (
-        "hi",
-        "hello",
-        "thanks",
-        "name",
-        "email",
-        "ref_code",
-    ):
-        result = result.replace(
-            "{{" + key + "}}",
-            recipient.get(key, ""),
+def plain_to_clean_html(text: str, subject: str, sender_name: str) -> str:
+    safe_subject = html.escape(subject)
+    safe_sender = html.escape(sender_name)
+    paragraphs = [p.strip() for p in text.replace("\r\n", "\n").split("\n\n") if p.strip()]
+    body_html = "".join(
+        f'<p style="margin:0 0 14px 0;line-height:1.6;color:#1f2937;">'
+        f'{html.escape(p).replace(chr(10), "<br>")}</p>'
+        for p in paragraphs
+    ) or f'<p style="margin:0;line-height:1.6;color:#1f2937;">{html.escape(text)}</p>'
+
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{safe_subject}</title>
+</head>
+<body style="margin:0;padding:24px 16px;background-color:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width:600px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:8px;">
+    <tr>
+      <td style="padding:28px 28px 20px 28px;font-size:15px;">{body_html}</td>
+    </tr>
+    <tr>
+      <td style="padding:14px 28px 22px 28px;border-top:1px solid #f1f5f9;font-size:12px;color:#64748b;">Sent by {safe_sender}</td>
+    </tr>
+  </table>
+</body>
+</html>"""
+
+
+def html_to_plain_fallback(raw_html: str) -> str:
+    with_breaks = re.sub(r"(?i)<br\s*/?>|</p>|</div>|</li>|</h[1-6]>", "\n", raw_html)
+    stripped = TAG_STRIP_REGEX.sub("", with_breaks)
+    lines = [line.strip() for line in html.unescape(stripped).splitlines()]
+    return "\n".join(line for line in lines if line).strip()
+
+
+def normalize_unsubscribe_header(value: str) -> str:
+    val = clean_header(value)
+    if not val:
+        return ""
+    if val.startswith("<") and val.endswith(">"):
+        return val
+    if val.startswith("mailto:") or urlparse(val).scheme in {"http", "https"}:
+        return f"<{val}>"
+    if is_valid_email(val):
+        return f"<mailto:{val}?subject=Unsubscribe>"
+    return ""
+
+
+def send_via_resend(to_email, subject, text_body, html_body, sender_name, sender_email, reply_to, unsubscribe):
+    api_key = os.environ.get("RESEND_API_KEY", "").strip()
+    if not api_key:
+        return False, "RESEND_API_KEY is not configured."
+    payload = {
+        "from": formataddr((sender_name, sender_email)),
+        "to": [to_email],
+        "subject": subject,
+        "text": text_body,
+        "html": html_body,
+    }
+    if reply_to:
+        payload["reply_to"] = reply_to
+    unsub_header = normalize_unsubscribe_header(unsubscribe)
+    if unsub_header:
+        payload["headers"] = {"List-Unsubscribe": unsub_header}
+    try:
+        resp = requests.post(
+            "https://api.resend.com/emails",
+            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+            json=payload,
+            timeout=15,
         )
-
-    return result
-
-
-# =====================================================
-# GLOBAL SEND PACING
-# =====================================================
-
-def wait_for_send_slot():
-    global _last_send_started
-
-    with _pacing_lock:
-        now = time.monotonic()
-        elapsed = now - _last_send_started
-        remaining = SEND_DELAY_SECONDS - elapsed
-
-        if remaining > 0:
-            time.sleep(remaining)
-
-        _last_send_started = time.monotonic()
+        if 200 <= resp.status_code < 300:
+            msg_id = (resp.json() if resp.content else {}).get("id", "accepted")
+            return True, f"Accepted by Resend (ID: {msg_id})."
+        return False, f"Resend error ({resp.status_code}): {resp.text[:300]}"
+    except requests.RequestException as exc:
+        return False, f"Network error: {exc}"
 
 
-# =====================================================
-# BUILD EMAIL
-# =====================================================
+def send_via_brevo(to_email, subject, text_body, html_body, sender_name, sender_email, reply_to, unsubscribe):
+    api_key = os.environ.get("BREVO_API_KEY", "").strip()
+    if not api_key:
+        return False, "BREVO_API_KEY is not configured."
+    payload = {
+        "sender": {"name": sender_name, "email": sender_email},
+        "to": [{"email": to_email}],
+        "subject": subject,
+        "textContent": text_body,
+        "htmlContent": html_body,
+    }
+    if reply_to:
+        payload["replyTo"] = {"email": reply_to}
+    unsub_header = normalize_unsubscribe_header(unsubscribe)
+    if unsub_header:
+        payload["headers"] = {"List-Unsubscribe": unsub_header}
+    try:
+        resp = requests.post(
+            "https://api.brevo.com/v3/smtp/email",
+            headers={"api-key": api_key, "accept": "application/json", "content-type": "application/json"},
+            json=payload,
+            timeout=15,
+        )
+        if 200 <= resp.status_code < 300:
+            msg_id = (resp.json() if resp.content else {}).get("messageId", "accepted")
+            return True, f"Accepted by Brevo (ID: {msg_id})."
+        return False, f"Brevo error ({resp.status_code}): {resp.text[:300]}"
+    except requests.RequestException as exc:
+        return False, f"Network error: {exc}"
 
-def build_message(
-    gmail,
-    sender_name,
-    subject,
-    body,
-    is_html,
-    recipient,
-):
+
+def send_via_smtp(to_email, subject, text_body, html_body, sender_name, sender_email, reply_to, unsubscribe):
+    host = os.environ.get("SMTP_HOST", "").strip()
+    port_raw = os.environ.get("SMTP_PORT", "587").strip()
+    user = os.environ.get("SMTP_USER", "").strip()
+    password = os.environ.get("SMTP_PASSWORD", "").strip()
+    use_ssl_env = os.environ.get("SMTP_USE_SSL", "").strip().lower()
+    if not all([host, user, password]):
+        return False, "SMTP_HOST, SMTP_USER, and SMTP_PASSWORD must be configured."
+    try:
+        port = int(port_raw)
+    except ValueError:
+        return False, "SMTP_PORT must be a valid number."
+    use_ssl = use_ssl_env == "true" or port == 465
+    sender_domain = sender_email.split("@")[-1] if "@" in sender_email else "localhost"
+
     msg = EmailMessage()
-
-    msg["Subject"] = clean(
-        personalize(subject, recipient),
-        250,
-    )
-
-    msg["From"] = formataddr((
-        clean(sender_name, 150),
-        gmail,
-    ))
-
-    msg["To"] = recipient["email"]
-    msg["Date"] = formatdate(localtime=True)
-    msg["Message-ID"] = make_msgid()
-
-    content = personalize(body, recipient)
-
-    if is_html:
-        plain = html_to_text(content)
-
-        msg.set_content(
-            plain or "Please view this message in an HTML-capable email client."
-        )
-
-        msg.add_alternative(
-            content,
-            subtype="html",
-        )
-    else:
-        msg.set_content(content)
-
-    return msg
-
-
-# =====================================================
-# SEND ONE EMAIL
-# =====================================================
-
-def send_one(
-    gmail,
-    app_password,
-    sender_name,
-    subject,
-    body,
-    is_html,
-    recipient,
-):
-    msg = build_message(
-        gmail,
-        sender_name,
-        subject,
-        body,
-        is_html,
-        recipient,
-    )
-
-    wait_for_send_slot()
-
-    password = re.sub(r"\s+", "", app_password)
-
-    with smtplib.SMTP_SSL(
-        SMTP_HOST,
-        SMTP_PORT,
-        context=ssl.create_default_context(),
-        timeout=SMTP_TIMEOUT,
-    ) as smtp:
-
-        smtp.ehlo()
-        smtp.login(gmail, password)
-
-        refused = smtp.send_message(
-            msg,
-            from_addr=gmail,
-            to_addrs=[recipient["email"]],
-        )
-
-        if refused:
-            raise smtplib.SMTPRecipientsRefused(refused)
-
-
-# =====================================================
-# LOGIN ROUTE
-# =====================================================
-
-@app.route("/login", methods=["GET", "POST"])
-def login():
-    if logged_in():
-        return redirect(url_for("home"))
-
-    if request.method == "GET":
-        return render_template("login.html", error=None)
-
-    if not LOGIN_PASSWORD:
-        logger.error("LOGIN_PASSWORD environment variable is missing.")
-        return render_template(
-            "login.html",
-            error="Server login configuration is incomplete.",
-        ), 500
-
-    submitted = str(request.form.get("password", ""))
-
-    if not hmac.compare_digest(submitted, LOGIN_PASSWORD):
-        return render_template(
-            "login.html",
-            error="Incorrect password.",
-        ), 401
-
-    session.clear()
-    session.permanent = True
-    session["authenticated"] = True
-
-    return redirect(url_for("home"))
-
-
-# =====================================================
-# LOGOUT
-# =====================================================
-
-@app.route("/logout", methods=["GET", "POST"])
-def logout():
-    session.clear()
-    return redirect(url_for("login"))
-
-
-# =====================================================
-# HOME
-# =====================================================
-
-@app.route("/")
-def home():
-    if not logged_in():
-        return redirect(url_for("login"))
-
-    return render_template("index.html")
-
-
-# =====================================================
-# HEALTH CHECK
-# =====================================================
-
-@app.route("/health")
-def health():
-    return jsonify({
-        "status": "ok",
-        "smtp": "Gmail SMTP SSL",
-        "max_recipients": MAX_RECIPIENTS,
-        "max_parallel_sends": MAX_PARALLEL_SENDS,
-        "send_delay_seconds": SEND_DELAY_SECONDS,
-    })
-
-
-# =====================================================
-# FAVICON
-# =====================================================
-
-@app.route("/favicon.ico")
-def favicon():
-    return Response("", status=204)
-
-
-# =====================================================
-# SERVICE WORKER
-# =====================================================
-
-@app.route("/sw.js")
-def service_worker():
-    return Response(
-        "",
-        mimetype="application/javascript",
-    )
-
-
-# =====================================================
-# SEND BATCH
-# =====================================================
-
-@app.route("/send-batch", methods=["POST"])
-def send_batch():
-    if not logged_in():
-        return jsonify({
-            "success": False,
-            "message": "Please log in again.",
-            "login_required": True,
-        }), 401
-
-    data = request.get_json(silent=True)
-
-    if not isinstance(data, dict):
-        return error("Invalid JSON request.")
-
-    sender_name = clean(data.get("sender_name", ""), 150)
-    gmail = clean(data.get("gmail", ""), 254).lower()
-    password = str(data.get("app_password", "")).strip()
-    subject = clean(data.get("subject", ""), 250)
-    body = str(data.get("body", ""))
-    is_html = data.get("is_html") is True
-    incoming = data.get("recipients", [])
-
-    if (
-        not sender_name
-        or not valid_email(gmail)
-        or not gmail.endswith("@gmail.com")
-    ):
-        return error("Enter a valid Gmail sender address and name.")
-
-    if not password or not subject or not body.strip():
-        return error("App Password, subject and body are required.")
-
-    if len(body) > 100_000:
-        return error("Email body is too large.")
-
-    if not isinstance(incoming, list):
-        return error("Recipients must be a list.")
-
-    if data.get("consent_confirmed") is not True:
-        return error(
-            "Confirm recipients have permission to receive this email."
-        )
-
-    recipients = []
-    seen = set()
-    invalid = 0
-
-    for item in incoming:
-        recipient = normalize_recipient(item)
-
-        if not recipient:
-            invalid += 1
-            continue
-
-        address = recipient["email"]
-
-        if address in seen:
-            continue
-
-        seen.add(address)
-        recipients.append(recipient)
-
-    if not recipients:
-        return error("No valid recipients found.")
-
-    if len(recipients) > MAX_RECIPIENTS:
-        return error(
-            f"Maximum {MAX_RECIPIENTS} unique recipients per batch."
-        )
-
-    def generate():
-        total = len(recipients)
-        sent = 0
-        failed = 0
-
-        yield event_line({
-            "type": "start",
-            "total": total,
-            "sent": 0,
-            "failed": 0,
-            "remaining": total,
-            "invalid_skipped": invalid,
-        })
-
-        with ThreadPoolExecutor(
-            max_workers=min(MAX_PARALLEL_SENDS, total)
-        ) as executor:
-
-            jobs = {
-                executor.submit(
-                    send_one,
-                    gmail,
-                    password,
-                    sender_name,
-                    subject,
-                    body,
-                    is_html,
-                    recipient,
-                ): recipient
-                for recipient in recipients
-            }
-
-            for future in as_completed(jobs):
-                recipient = jobs[future]
-
-                try:
-                    future.result()
-                    sent += 1
-
-                    item = {
-                        "type": "progress",
-                        "recipient": recipient["email"],
-                        "result": "sent",
-                    }
-
-                except smtplib.SMTPAuthenticationError:
-                    failed += 1
-
-                    item = {
-                        "type": "progress",
-                        "recipient": recipient["email"],
-                        "result": "failed",
-                        "error": (
-                            "Gmail authentication failed. "
-                            "Check Gmail address and App Password."
-                        ),
-                    }
-
-                except smtplib.SMTPRecipientsRefused:
-                    failed += 1
-
-                    item = {
-                        "type": "progress",
-                        "recipient": recipient["email"],
-                        "result": "failed",
-                        "error": "Gmail refused this recipient.",
-                    }
-
-                except smtplib.SMTPResponseException as exc:
-                    failed += 1
-
-                    detail = (
-                        exc.smtp_error.decode("utf-8", "replace")
-                        if isinstance(exc.smtp_error, bytes)
-                        else str(exc.smtp_error)
-                    )
-
-                    item = {
-                        "type": "progress",
-                        "recipient": recipient["email"],
-                        "result": "failed",
-                        "error": (
-                            f"SMTP error {exc.smtp_code}: "
-                            f"{detail[:200]}"
-                        ),
-                    }
-
-                except (
-                    smtplib.SMTPException,
-                    TimeoutError,
-                    OSError,
-                ) as exc:
-                    failed += 1
-
-                    item = {
-                        "type": "progress",
-                        "recipient": recipient["email"],
-                        "result": "failed",
-                        "error": (
-                            f"SMTP/network error: {str(exc)[:200]}"
-                        ),
-                    }
-
-                except Exception as exc:
-                    failed += 1
-                    logger.exception("Unexpected email sending error")
-
-                    item = {
-                        "type": "progress",
-                        "recipient": recipient["email"],
-                        "result": "failed",
-                        "error": f"Unexpected error: {type(exc).__name__}",
-                    }
-
-                item.update({
-                    "total": total,
-                    "sent": sent,
-                    "failed": failed,
-                    "remaining": total - sent - failed,
-                })
-
-                yield event_line(item)
-
-        yield event_line({
-            "type": "complete",
-            "success": failed == 0,
-            "message": (
-                "Sending attempt finished. "
-                "SMTP acceptance does not confirm Inbox delivery."
-            ),
-            "total": total,
-            "sent": sent,
-            "failed": failed,
-            "remaining": 0,
-        })
-
-    response = Response(
-        generate(),
-        content_type="application/x-ndjson; charset=utf-8",
-    )
-
-    response.headers["Cache-Control"] = (
-        "no-store, no-cache, no-transform"
-    )
+    msg["From"] = formataddr((sender_name, sender_email))
+    msg["To"] = to_email
+    msg["Subject"] = subject
+    msg["Date"] = formatdate(localtime=False)
+    msg["Message-ID"] = make_msgid(domain=sender_domain)
+    msg["MIME-Version"] = "1.0"
+    msg["Auto-Submitted"] = "no"
+    if reply_to:
+        msg["Reply-To"] = reply_to
+    unsub_header = normalize_unsubscribe_header(unsubscribe)
+    if unsub_header:
+        msg["List-Unsubscribe"] = unsub_header
+    msg.set_content(text_body, subtype="plain", charset="utf-8")
+    msg.add_alternative(html_body, subtype="html", charset="utf-8")
+
+    context = ssl.create_default_context()
+    try:
+        if use_ssl:
+            with smtplib.SMTP_SSL(host, port, timeout=15, context=context) as server:
+                server.login(user, password)
+                server.send_message(msg)
+        else:
+            with smtplib.SMTP(host, port, timeout=15) as server:
+                server.ehlo()
+                server.starttls(context=context)
+                server.ehlo()
+                server.login(user, password)
+                server.send_message(msg)
+        return True, f"Sent via SMTP ({host}:{port}) · ID: {msg['Message-ID']}"
+    except smtplib.SMTPAuthenticationError:
+        return False, "SMTP authentication failed. Use an App Password if using Gmail."
+    except (smtplib.SMTPException, OSError) as exc:
+        return False, f"SMTP error: {exc}"
+
+
+def dispatch_email(to_email, subject, text_body, html_body, reply_to, unsubscribe):
+    sender_name = clean_header(os.environ.get("SENDER_NAME", APP_TITLE)) or APP_TITLE
+    sender_email = clean_header(os.environ.get("SENDER_EMAIL", ""))
+    if not is_valid_email(sender_email):
+        return False, "SENDER_EMAIL is missing or invalid."
+    provider = get_provider()
+    if provider == "resend":
+        return send_via_resend(to_email, subject, text_body, html_body, sender_name, sender_email, reply_to, unsubscribe)
+    if provider == "brevo":
+        return send_via_brevo(to_email, subject, text_body, html_body, sender_name, sender_email, reply_to, unsubscribe)
+    return send_via_smtp(to_email, subject, text_body, html_body, sender_name, sender_email, reply_to, unsubscribe)
+
+
+@app.after_request
+def add_security_headers(response):
     response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["X-Accel-Buffering"] = "no"
-
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     return response
 
 
-# =====================================================
-# LOCAL DEVELOPMENT
-# =====================================================
+@app.route("/api/health", methods=["GET"])
+def health():
+    missing = get_missing_env_vars()
+    return jsonify({"status": "ok", "provider": get_provider(), "configured": not missing, "missing": missing})
+
+
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    if session.get("authenticated"):
+        return redirect(url_for("index"))
+    admin_user = os.environ.get("ADMIN_USERNAME", "").strip()
+    admin_pass = os.environ.get("ADMIN_PASSWORD", "").strip()
+    auth_configured = bool(admin_user and admin_pass)
+
+    if request.method == "POST":
+        if not verify_csrf():
+            flash("Session check failed. Please refresh and try again.", "error")
+            return redirect(url_for("login"))
+        if not auth_configured:
+            flash("Set ADMIN_USERNAME and ADMIN_PASSWORD in Vercel Environment Variables.", "error")
+            return redirect(url_for("login"))
+        username = request.form.get("username", "").strip()
+        password = request.form.get("password", "")
+        if hmac.compare_digest(username, admin_user) and hmac.compare_digest(password, admin_pass):
+            session.clear()
+            session["authenticated"] = True
+            session["username"] = username
+            session["csrf_token"] = secrets.token_urlsafe(32)
+            return redirect(url_for("index"))
+        flash("Invalid username or password.", "error")
+        return redirect(url_for("login"))
+
+    return render_template("login.html", app_title=APP_TITLE, csrf_token=get_csrf_token(), auth_configured=auth_configured)
+
+
+@app.route("/logout", methods=["POST"])
+@login_required
+def logout():
+    if verify_csrf():
+        session.clear()
+    return redirect(url_for("login"))
+
+
+@app.route("/", methods=["GET", "POST"])
+@login_required
+def index():
+    missing = get_missing_env_vars()
+    provider = get_provider()
+    sender_name = clean_header(os.environ.get("SENDER_NAME", APP_TITLE))
+    sender_email = clean_header(os.environ.get("SENDER_EMAIL", "Not configured"))
+    form_data = {
+        "to_email": "",
+        "reply_to": clean_header(os.environ.get("REPLY_TO_EMAIL", "")),
+        "subject": "",
+        "mode": "plain",
+        "message_text": "",
+        "message_html": "",
+        "unsubscribe": clean_header(os.environ.get("LIST_UNSUBSCRIBE_URL", "")),
+    }
+
+    if request.method == "POST":
+        if not verify_csrf():
+            flash("Invalid form token. Please refresh.", "error")
+            return redirect(url_for("index"))
+        to_email = clean_header(request.form.get("to_email", ""))
+        reply_to = clean_header(request.form.get("reply_to", ""))
+        subject = clean_header(request.form.get("subject", ""))
+        mode = request.form.get("mode", "plain").strip()
+        message_text = request.form.get("message_text", "").strip()
+        message_html = request.form.get("message_html", "").strip()
+        unsubscribe = clean_header(request.form.get("unsubscribe", ""))
+        form_data.update({
+            "to_email": to_email,
+            "reply_to": reply_to,
+            "subject": subject,
+            "mode": mode if mode in {"plain", "html"} else "plain",
+            "message_text": message_text,
+            "message_html": message_html,
+            "unsubscribe": unsubscribe,
+        })
+
+        if not is_valid_email(to_email):
+            flash("Please enter a valid recipient email address.", "error")
+        elif reply_to and not is_valid_email(reply_to):
+            flash("Reply-To email is invalid.", "error")
+        elif not subject or len(subject) > 160:
+            flash("Subject is required (max 160 characters).", "error")
+        elif mode == "html" and not message_html:
+            flash("Enter HTML content or switch to Plain text mode.", "error")
+        elif mode != "html" and not message_text:
+            flash("Message body cannot be empty.", "error")
+        else:
+            if mode == "html":
+                final_html = message_html
+                final_text = message_text or html_to_plain_fallback(message_html)
+            else:
+                final_text = message_text
+                final_html = plain_to_clean_html(message_text, subject, sender_name or APP_TITLE)
+            ok, detail = dispatch_email(to_email, subject, final_text, final_html, reply_to, unsubscribe)
+            flash(detail, "success" if ok else "error")
+            if ok:
+                form_data["to_email"] = ""
+                form_data["subject"] = ""
+                form_data["message_text"] = ""
+                form_data["message_html"] = ""
+
+    return render_template(
+        "index.html",
+        app_title=APP_TITLE,
+        username=session.get("username", "admin"),
+        provider=provider,
+        sender_name=sender_name,
+        sender_email=sender_email,
+        missing_vars=missing,
+        csrf_token=get_csrf_token(),
+        form_data=form_data,
+    )
+
 
 if __name__ == "__main__":
-    app.run(
-        host="0.0.0.0",
-        port=5000,
-        debug=False,
-    )
+    app.run(host="127.0.0.1", port=5000, debug=False)
