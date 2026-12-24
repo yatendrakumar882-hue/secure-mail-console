@@ -32,7 +32,11 @@ app = Flask(
     static_folder=os.path.join(BASE_DIR, "static"),
 )
 
-_configured_secret = os.environ.get("SECRET_KEY", "").strip()
+# Uses SESSION_SECRET (or SECRET_KEY fallback) from Vercel Environment Variables
+_configured_secret = (
+    os.environ.get("SESSION_SECRET", "").strip()
+    or os.environ.get("SECRET_KEY", "").strip()
+)
 app.config["SECRET_KEY"] = _configured_secret or secrets.token_hex(32)
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
@@ -44,6 +48,10 @@ app.config["MAX_CONTENT_LENGTH"] = 512 * 1024
 EMAIL_REGEX = re.compile(r"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$")
 TAG_STRIP_REGEX = re.compile(r"<[^>]+>")
 APP_TITLE = os.environ.get("APP_TITLE", "Secure Mail Console").strip() or "Secure Mail Console"
+
+# Keep-alive HTTP session for faster sends on warm Vercel instances
+HTTP_SESSION = requests.Session()
+API_TIMEOUT = (4, 10)  # (connect_timeout, read_timeout) seconds
 
 
 def clean_header(value: str) -> str:
@@ -62,11 +70,9 @@ def get_provider() -> str:
 def get_missing_env_vars() -> list[str]:
     missing: list[str] = []
     if not _configured_secret:
-        missing.append("SECRET_KEY")
-    if not os.environ.get("ADMIN_USERNAME", "").strip():
-        missing.append("ADMIN_USERNAME")
-    if not os.environ.get("ADMIN_PASSWORD", "").strip():
-        missing.append("ADMIN_PASSWORD")
+        missing.append("SESSION_SECRET")
+    if not os.environ.get("LOGIN_PASSWORD", "").strip():
+        missing.append("LOGIN_PASSWORD")
     if not is_valid_email(os.environ.get("SENDER_EMAIL", "").strip()):
         missing.append("SENDER_EMAIL")
 
@@ -172,11 +178,11 @@ def send_via_resend(to_email, subject, text_body, html_body, sender_name, sender
     if unsub_header:
         payload["headers"] = {"List-Unsubscribe": unsub_header}
     try:
-        resp = requests.post(
+        resp = HTTP_SESSION.post(
             "https://api.resend.com/emails",
             headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
             json=payload,
-            timeout=15,
+            timeout=API_TIMEOUT,
         )
         if 200 <= resp.status_code < 300:
             msg_id = (resp.json() if resp.content else {}).get("id", "accepted")
@@ -203,11 +209,11 @@ def send_via_brevo(to_email, subject, text_body, html_body, sender_name, sender_
     if unsub_header:
         payload["headers"] = {"List-Unsubscribe": unsub_header}
     try:
-        resp = requests.post(
+        resp = HTTP_SESSION.post(
             "https://api.brevo.com/v3/smtp/email",
             headers={"api-key": api_key, "accept": "application/json", "content-type": "application/json"},
             json=payload,
-            timeout=15,
+            timeout=API_TIMEOUT,
         )
         if 200 <= resp.status_code < 300:
             msg_id = (resp.json() if resp.content else {}).get("messageId", "accepted")
@@ -251,11 +257,11 @@ def send_via_smtp(to_email, subject, text_body, html_body, sender_name, sender_e
     context = ssl.create_default_context()
     try:
         if use_ssl:
-            with smtplib.SMTP_SSL(host, port, timeout=15, context=context) as server:
+            with smtplib.SMTP_SSL(host, port, timeout=12, context=context) as server:
                 server.login(user, password)
                 server.send_message(msg)
         else:
-            with smtplib.SMTP(host, port, timeout=15) as server:
+            with smtplib.SMTP(host, port, timeout=12) as server:
                 server.ehlo()
                 server.starttls(context=context)
                 server.ehlo()
@@ -299,26 +305,27 @@ def health():
 def login():
     if session.get("authenticated"):
         return redirect(url_for("index"))
-    admin_user = os.environ.get("ADMIN_USERNAME", "").strip()
-    admin_pass = os.environ.get("ADMIN_PASSWORD", "").strip()
-    auth_configured = bool(admin_user and admin_pass)
+
+    login_pass = os.environ.get("LOGIN_PASSWORD", "").strip()
+    auth_configured = bool(login_pass)
 
     if request.method == "POST":
         if not verify_csrf():
             flash("Session check failed. Please refresh and try again.", "error")
             return redirect(url_for("login"))
         if not auth_configured:
-            flash("Set ADMIN_USERNAME and ADMIN_PASSWORD in Vercel Environment Variables.", "error")
+            flash("Set LOGIN_PASSWORD in Vercel Environment Variables first.", "error")
             return redirect(url_for("login"))
-        username = request.form.get("username", "").strip()
+
         password = request.form.get("password", "")
-        if hmac.compare_digest(username, admin_user) and hmac.compare_digest(password, admin_pass):
+        if hmac.compare_digest(password, login_pass):
             session.clear()
             session["authenticated"] = True
-            session["username"] = username
+            session["username"] = "admin"
             session["csrf_token"] = secrets.token_urlsafe(32)
             return redirect(url_for("index"))
-        flash("Invalid username or password.", "error")
+
+        flash("Invalid password.", "error")
         return redirect(url_for("login"))
 
     return render_template("login.html", app_title=APP_TITLE, csrf_token=get_csrf_token(), auth_configured=auth_configured)
