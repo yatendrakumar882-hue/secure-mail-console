@@ -129,6 +129,28 @@ def html_to_plain_fallback(raw_html: str) -> str:
     return "\n".join(line for line in lines if line).strip()
 
 
+def normalize_plain_text(text: str) -> str:
+    cleaned = (text or "").replace("\r\n", "\n").replace("\r", "\n")
+    cleaned = re.sub(r"[ \t]+\n", "\n", cleaned)
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
+    return cleaned.strip()
+
+
+def apply_personalization(template_text: str, recipient_name: str) -> str:
+    safe_name = recipient_name.strip() or "there"
+    return template_text.replace("{{name}}", safe_name)
+
+
+def parse_recipient_entry(entry: object) -> tuple[str, str]:
+    if isinstance(entry, dict):
+        return clean_header(str(entry.get("email", ""))), clean_header(str(entry.get("name", "")))
+    raw = clean_header(str(entry))
+    match = re.match(r"^([^<>]+)<([^<>]+)>$", raw)
+    if match:
+        return clean_header(match.group(2)), clean_header(match.group(1)).strip('"')
+    return raw, ""
+
+
 def build_message(
     to_email: str,
     subject: str,
@@ -149,11 +171,11 @@ def build_message(
         msg["Message-ID"] = make_msgid(domain=sender_domain)
 
     if is_html:
-        plain_fallback = html_to_plain_fallback(body_text) or body_text
+        plain_fallback = normalize_plain_text(html_to_plain_fallback(body_text) or body_text)
         msg.set_content(plain_fallback, subtype="plain", charset="utf-8")
         msg.add_alternative(ensure_html_document(body_text, subject), subtype="html", charset="utf-8")
     else:
-        normalized_text = body_text.replace("\r\n", "\n").strip()
+        normalized_text = normalize_plain_text(body_text)
         msg.set_content(normalized_text, subtype="plain", charset="utf-8")
 
     return msg
@@ -272,7 +294,15 @@ def api_send():
     if not isinstance(raw_recipients, list) or not raw_recipients:
         return jsonify({"ok": False, "error": "No recipients provided."}), 400
 
-    recipients = [clean_header(str(r)) for r in raw_recipients[:MAX_CHUNK_SIZE] if clean_header(str(r))]
+    parsed_recipients = []
+    for raw_item in raw_recipients[:MAX_CHUNK_SIZE]:
+        addr, rec_name = parse_recipient_entry(raw_item)
+        if addr:
+            parsed_recipients.append((addr, rec_name))
+
+    if not parsed_recipients:
+        return jsonify({"ok": False, "error": "No valid recipients provided."}), 400
+
     remaining = get_remaining_quota(gmail_user)
     if remaining <= 0:
         return jsonify({
@@ -283,8 +313,8 @@ def api_send():
             "results": [],
         }), 429
 
-    allowed_recipients = recipients[:remaining]
-    skipped_recipients = recipients[remaining:]
+    allowed_recipients = parsed_recipients[:remaining]
+    skipped_recipients = parsed_recipients[remaining:]
 
     host = os.environ.get("SMTP_HOST", "smtp.gmail.com").strip() or "smtp.gmail.com"
     try:
@@ -308,14 +338,16 @@ def api_send():
                 server.ehlo()
             server.login(gmail_user, app_password)
 
-            for idx, recipient in enumerate(allowed_recipients):
+            for idx, (recipient, rec_name) in enumerate(allowed_recipients):
                 if not is_valid_email(recipient):
                     results.append({"email": recipient, "ok": False, "detail": "Invalid email format"})
                     continue
+                personal_subject = clean_header(apply_personalization(subject, rec_name))
+                personal_body = apply_personalization(body, rec_name)
                 msg = build_message(
                     to_email=recipient,
-                    subject=subject,
-                    body_text=body,
+                    subject=personal_subject,
+                    body_text=personal_body,
                     sender_name=sender_name,
                     sender_email=gmail_user,
                     is_html=is_html,
@@ -342,10 +374,10 @@ def api_send():
         }), 401
     except (smtplib.SMTPException, OSError) as exc:
         fatal_error = f"SMTP error: {exc}"
-        for recipient in allowed_recipients[len(results):]:
+        for recipient, _ in allowed_recipients[len(results):]:
             results.append({"email": recipient, "ok": False, "detail": fatal_error[:140]})
 
-    for recipient in skipped_recipients:
+    for recipient, _ in skipped_recipients:
         results.append({"email": recipient, "ok": False, "detail": f"Daily limit reached ({DAILY_LIMIT}/day)"})
 
     if sent_count:
