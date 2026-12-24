@@ -9,13 +9,9 @@
 <body class="page-auth">
   <main class="auth-shell">
     <section class="auth-card" aria-labelledby="login-heading">
-      <div class="auth-brand">
-        <span class="brand-mark" aria-hidden="true">M</span>
-        <div>
-          <h1 id="login-heading" class="auth-title">{{ app_title }}</h1>
-          <p class="auth-subtitle">Enter password to open console</p>
-        </div>
-      </div>
+      <p class="kicker">Mail Operations</p>
+      <h1 id="login-heading" class="auth-title">{{ app_title }}</h1>
+      <p class="auth-subtitle">Enter your console password to continue.</p>
 
       {% if not auth_configured %}
       <div class="alert alert-warning" role="alert">
@@ -37,15 +33,13 @@
         <div class="field">
           <label for="password">Password</label>
           <div class="password-row">
-            <input id="password" name="password" type="password" required autocomplete="current-password" placeholder="Enter password" autofocus>
+            <input id="password" name="password" type="password" required autocomplete="current-password" placeholder="Enter LOGIN_PASSWORD" autofocus>
             <button type="button" class="btn-ghost-inline" id="toggle-pw">Show</button>
           </div>
         </div>
 
         <button type="submit" class="btn-primary btn-full">Open console</button>
       </form>
-
-      <p class="auth-foot">Protected session · HTTPS cookies enabled on Vercel</p>
     </section>
   </main>
 
