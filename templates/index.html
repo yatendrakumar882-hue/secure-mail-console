@@ -14,9 +14,9 @@
         <span class="brand-name">{{ app_title }}</span>
       </div>
       <div class="topbar-meta">
-        <span class="meta-text">Engine: <strong>{{ provider|upper }}</strong></span>
+        <span class="meta-text">{{ provider }}</span>
         <span class="meta-sep" aria-hidden="true">·</span>
-        <span class="meta-text">{{ username }}</span>
+        <span class="meta-text">Left today: <strong>{{ remaining_today }} / {{ daily_limit }}</strong></span>
         <form method="post" action="{{ url_for('logout') }}">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
           <button type="submit" class="btn-outline">Sign out</button>
@@ -45,30 +45,33 @@
       <section class="panel" aria-labelledby="compose-heading">
         <div class="panel-head">
           <h1 id="compose-heading">Compose message</h1>
-          <p>Sends clean multipart MIME (plain text + HTML) with Message-ID and Reply-To headers.</p>
+          <p>Sends individual multipart emails (max {{ daily_limit }}/day) over one fast Gmail SSL connection.</p>
         </div>
 
         <form method="post" action="{{ url_for('index') }}" class="stack" id="mail-form">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
           <input type="hidden" name="mode" id="mode-input" value="{{ form_data.mode }}">
 
+          <div class="field">
+            <div class="label-row">
+              <label for="to_emails">Recipient emails (1 per line or comma-separated)</label>
+              <span class="hint" id="recipient-count">0 / {{ daily_limit }}</span>
+            </div>
+            <textarea id="to_emails" name="to_emails" rows="4" required class="mono textarea-sm" placeholder="user1@example.com&#10;user2@example.com">{{ form_data.to_emails }}</textarea>
+          </div>
+
           <div class="row-2">
             <div class="field">
-              <label for="to_email">Recipient email</label>
-              <input id="to_email" name="to_email" type="email" required placeholder="recipient@example.com" value="{{ form_data.to_email }}">
+              <div class="label-row">
+                <label for="subject">Subject</label>
+                <span class="hint" id="subject-count">0 / 160</span>
+              </div>
+              <input id="subject" name="subject" type="text" required maxlength="160" placeholder="Your update" value="{{ form_data.subject }}">
             </div>
             <div class="field">
               <label for="reply_to">Reply-To (optional)</label>
-              <input id="reply_to" name="reply_to" type="email" placeholder="support@yourdomain.com" value="{{ form_data.reply_to }}">
+              <input id="reply_to" name="reply_to" type="email" placeholder="yourname@gmail.com" value="{{ form_data.reply_to }}">
             </div>
-          </div>
-
-          <div class="field">
-            <div class="label-row">
-              <label for="subject">Subject</label>
-              <span class="hint" id="subject-count">0 / 160</span>
-            </div>
-            <input id="subject" name="subject" type="text" required maxlength="160" placeholder="Your update" value="{{ form_data.subject }}">
           </div>
 
           <div class="mode-switch" role="tablist" aria-label="Message format">
@@ -78,21 +81,21 @@
 
           <div class="field">
             <label for="message_text">Message body</label>
-            <textarea id="message_text" name="message_text" rows="8" placeholder="Write a clear message...">{{ form_data.message_text }}</textarea>
+            <textarea id="message_text" name="message_text" rows="7" placeholder="Write a clear message...">{{ form_data.message_text }}</textarea>
           </div>
 
           <div class="field {% if form_data.mode != 'html' %}hidden{% endif %}" id="html-group">
             <label for="message_html">Custom HTML body</label>
-            <textarea id="message_html" name="message_html" rows="8" class="mono" placeholder="<p>Hello,</p><p>Here is your update.</p>">{{ form_data.message_html }}</textarea>
+            <textarea id="message_html" name="message_html" rows="7" class="mono" placeholder="<p>Hello,</p><p>Here is your update.</p>">{{ form_data.message_html }}</textarea>
           </div>
 
           <div class="field">
             <label for="unsubscribe">List-Unsubscribe header (optional)</label>
-            <input id="unsubscribe" name="unsubscribe" type="text" placeholder="mailto:unsubscribe@yourdomain.com?subject=Unsubscribe" value="{{ form_data.unsubscribe }}">
+            <input id="unsubscribe" name="unsubscribe" type="text" placeholder="mailto:yourname@gmail.com?subject=Unsubscribe" value="{{ form_data.unsubscribe }}">
           </div>
 
           <div class="form-actions">
-            <button type="submit" class="btn-primary" id="send-btn">Send email</button>
+            <button type="submit" class="btn-primary" id="send-btn" {% if remaining_today == 0 %}disabled{% endif %}>Send via Gmail</button>
             <span class="hint">From: {{ sender_name }} &lt;{{ sender_email }}&gt;</span>
           </div>
         </form>
@@ -100,31 +103,37 @@
 
       <aside class="side-stack">
         <section class="panel panel-tight">
-          <h2>Sender identity</h2>
+          <h2>Gmail account status</h2>
           <dl class="kv-list">
-            <div><dt>Provider</dt><dd>{{ provider|upper }}</dd></div>
-            <div><dt>From name</dt><dd>{{ sender_name }}</dd></div>
-            <div><dt>From email</dt><dd class="mono-sm">{{ sender_email }}</dd></div>
-            <div><dt>Config</dt><dd>{% if missing_vars %}Incomplete ({{ missing_vars|length }} missing){% else %}Ready{% endif %}</dd></div>
+            <div><dt>Connection</dt><dd>{{ provider }}</dd></div>
+            <div><dt>Sender</dt><dd class="mono-sm">{{ sender_email }}</dd></div>
+            <div><dt>Daily cap</dt><dd>{{ daily_limit }} emails</dd></div>
+            <div><dt>Remaining</dt><dd>{{ remaining_today }} / {{ daily_limit }}</dd></div>
+            <div><dt>Config</dt><dd>{% if missing_vars %}Incomplete{% else %}Ready{% endif %}</dd></div>
           </dl>
         </section>
+
         <section class="panel panel-tight">
-          <h2>Domain DNS checklist</h2>
-          <p class="side-note">For strong inbox delivery, verify these records on your domain:</p>
+          <h2>Gmail App Password checklist</h2>
           <ul class="dns-list">
-            <li><strong>SPF</strong> — authorizes your mail provider.</li>
-            <li><strong>DKIM</strong> — signs every message.</li>
-            <li><strong>DMARC</strong> — builds domain trust (<code>p=none</code> to start).</li>
+            <li>Turn on <strong>2-Step Verification</strong> on Google Account.</li>
+            <li>Create a 16-char <strong>App Password</strong> for Mail.</li>
+            <li>Save <code>GMAIL_USER</code> and <code>GMAIL_APP_PASSWORD</code> in Vercel.</li>
+            <li>Spaces in App Password are stripped automatically.</li>
           </ul>
+          <p class="side-note" style="margin-top:10px;">Note: on Vercel serverless, the in-memory daily counter resets on cold starts.</p>
         </section>
       </aside>
     </div>
   </main>
 
   <script>
+    const maxDaily = {{ daily_limit }};
     const modeInput = document.getElementById("mode-input");
     const modeButtons = document.querySelectorAll(".mode-btn");
     const htmlGroup = document.getElementById("html-group");
+    const toInput = document.getElementById("to_emails");
+    const recipientCount = document.getElementById("recipient-count");
     const subjectInput = document.getElementById("subject");
     const subjectCount = document.getElementById("subject-count");
     const form = document.getElementById("mail-form");
@@ -139,11 +148,17 @@
       });
     });
 
-    const updateCount = () => {
+    const updateCounts = () => {
+      const items = (toInput.value || "").split(/[\s,;]+/).map((s) => s.trim().toLowerCase()).filter(Boolean);
+      const uniqueCount = new Set(items).size;
+      recipientCount.textContent = uniqueCount + " / " + maxDaily;
+      recipientCount.style.color = uniqueCount > maxDaily ? "#991b1b" : "";
       subjectCount.textContent = (subjectInput.value || "").length + " / 160";
     };
-    subjectInput.addEventListener("input", updateCount);
-    updateCount();
+
+    toInput.addEventListener("input", updateCounts);
+    subjectInput.addEventListener("input", updateCounts);
+    updateCounts();
 
     form.addEventListener("submit", () => {
       sendBtn.disabled = true;
