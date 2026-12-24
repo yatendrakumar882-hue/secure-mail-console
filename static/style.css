@@ -54,7 +54,8 @@ input[type="text"], input[type="email"], input[type="password"], textarea {
   font-size: 14px; font-family: inherit; color: var(--text); background: #fff;
 }
 input:focus, textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(15, 118, 110, 0.12); }
-textarea { resize: vertical; min-height: 160px; line-height: 1.55; }
+textarea { resize: vertical; min-height: 150px; line-height: 1.55; }
+.textarea-sm { min-height: 92px; }
 .password-row { position: relative; display: flex; align-items: center; }
 .password-row input { padding-right: 60px; }
 .btn-ghost-inline { position: absolute; right: 8px; border: none; background: transparent; color: var(--muted); font-size: 12px; font-weight: 600; cursor: pointer; padding: 4px 6px; }
