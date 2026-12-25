@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from email.message import EmailMessage
 from email.utils import formataddr, formatdate, make_msgid
 from functools import wraps
+from urllib.parse import urlencode
 
 from dotenv import load_dotenv
 from flask import (
@@ -141,6 +142,56 @@ def record_sent(account_email: str, count: int) -> None:
     bucket["count"] = int(bucket.get("count", 0)) + count
 
 
+_unsub_lock = threading.Lock()
+_unsubscribed: set[tuple[str, str]] = set()
+
+
+def _make_unsub_token(recipient_email: str, sender_email: str) -> str:
+    payload = f"{recipient_email.lower().strip()}|{sender_email.lower().strip()}"
+    return hmac.new(
+        app.config["SECRET_KEY"].encode("utf-8"),
+        payload.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()[:32]
+
+
+def _verify_unsub_token(recipient_email: str, sender_email: str, token: str) -> bool:
+    if not (recipient_email and sender_email and token):
+        return False
+    expected = _make_unsub_token(recipient_email, sender_email)
+    return hmac.compare_digest(expected, token)
+
+
+def _mark_unsubscribed(recipient_email: str, sender_email: str) -> None:
+    with _unsub_lock:
+        _unsubscribed.add((recipient_email.lower().strip(), sender_email.lower().strip()))
+
+
+def _is_unsubscribed(recipient_email: str, sender_email: str) -> bool:
+    with _unsub_lock:
+        return (recipient_email.lower().strip(), sender_email.lower().strip()) in _unsubscribed
+
+
+def _get_public_base_url() -> str:
+    configured = os.environ.get("PUBLIC_BASE_URL", "").strip().rstrip("/")
+    if configured.startswith("https://"):
+        return configured
+    proto = request.headers.get("X-Forwarded-Proto", "").split(",")[0].strip().lower()
+    host = request.headers.get("X-Forwarded-Host", "").split(",")[0].strip() or request.host
+    if proto == "https" or os.environ.get("VERCEL"):
+        return f"https://{host}".rstrip("/")
+    return request.url_root.rstrip("/")
+
+
+def _build_unsub_url(recipient_email: str, sender_email: str) -> str:
+    base = _get_public_base_url()
+    if not base.startswith("https://"):
+        return ""
+    token = _make_unsub_token(recipient_email, sender_email)
+    query = urlencode({"e": recipient_email, "s": sender_email, "t": token})
+    return f"{base}/unsubscribe?{query}"
+
+
 def clean_header(value: str) -> str:
     return (value or "").replace("\r", "").replace("\n", "").strip()
 
@@ -226,6 +277,7 @@ def build_message(
     sender_email: str,
     is_html: bool,
     to_name: str = "",
+    unsubscribe_url: str = "",
 ) -> EmailMessage:
     """Build a natural, genuine email matching standard Gmail webmail structure."""
     sender_domain = sender_email.split("@")[-1].lower() if "@" in sender_email else ""
@@ -238,8 +290,12 @@ def build_message(
     # Message-ID and DKIM signature. Only add Message-ID manually for custom domains.
     if sender_domain and sender_domain not in {"gmail.com", "googlemail.com"}:
         msg["Message-ID"] = make_msgid(domain=sender_domain)
-    # Standard RFC 2369 opt-out header so recipients can unsubscribe cleanly instead of reporting spam
-    msg["List-Unsubscribe"] = f"<mailto:{sender_email}?subject=Unsubscribe>"
+    # RFC 2369 + RFC 8058 One-Click Unsubscribe (only emit One-Click when HTTPS URL is present)
+    if unsubscribe_url.startswith("https://"):
+        msg["List-Unsubscribe"] = f"<{unsubscribe_url}>, <mailto:{sender_email}?subject=Unsubscribe>"
+        msg["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click"
+    else:
+        msg["List-Unsubscribe"] = f"<mailto:{sender_email}?subject=Unsubscribe>"
 
     if is_html:
         plain_fallback = normalize_plain_text(html_to_plain_fallback(body_text) or body_text)
@@ -268,6 +324,43 @@ def health():
         "session_secret_configured": bool(_configured_secret),
         "daily_limit": DAILY_LIMIT,
     })
+
+
+@app.route("/unsubscribe", methods=["GET", "POST"])
+def unsubscribe():
+    recipient_email = clean_header(request.values.get("e", ""))
+    sender_email = clean_header(request.values.get("s", ""))
+    token = clean_header(request.values.get("t", ""))
+
+    if not (is_valid_email(recipient_email) and is_valid_email(sender_email)):
+        return "Invalid unsubscribe link.", 400
+    if not _verify_unsub_token(recipient_email, sender_email, token):
+        return "Invalid or expired unsubscribe token.", 403
+
+    _mark_unsubscribed(recipient_email, sender_email)
+
+    # RFC 8058 One-Click POST request sent automatically by Gmail / Yahoo
+    if request.method == "POST":
+        return "", 200
+
+    safe_recipient = html.escape(recipient_email)
+    safe_sender = html.escape(sender_email)
+    return (
+        "<!doctype html>"
+        '<html lang="en"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        "<title>Unsubscribed</title>"
+        '<style>body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;'
+        "background:#eef2f6;color:#0f172a;display:flex;align-items:center;justify-content:center;"
+        "min-height:100vh;margin:0;padding:20px}.card{background:#fff;border:1px solid #dfe5ee;"
+        "border-radius:16px;padding:32px;max-width:440px;width:100%;text-align:center}"
+        "h1{margin:0 0 10px;font-size:20px}p{margin:0;color:#475569;font-size:14px;line-height:1.5}</style>"
+        "</head><body><div class='card'>"
+        "<h1>You are unsubscribed</h1>"
+        f"<p><strong>{safe_recipient}</strong> has been removed from future emails sent by <strong>{safe_sender}</strong>.</p>"
+        "</div></body></html>",
+        200,
+    )
 
 
 @app.route("/login", methods=["GET", "POST"])
@@ -408,9 +501,12 @@ def api_send():
 
     if allowed_recipients and not is_valid_email(recipient):
         results.append({"email": recipient, "ok": False, "detail": "Invalid email format"})
+    elif allowed_recipients and _is_unsubscribed(recipient, gmail_user):
+        results.append({"email": recipient, "ok": False, "detail": "Unsubscribed (skipped)"})
     elif allowed_recipients:
         personal_subject = clean_header(apply_personalization(subject, rec_name))
         personal_body = apply_personalization(body, rec_name)
+        unsub_url = _build_unsub_url(recipient, gmail_user)
         msg = build_message(
             to_email=recipient,
             subject=personal_subject,
@@ -419,6 +515,7 @@ def api_send():
             sender_email=gmail_user,
             is_html=is_html,
             to_name=rec_name,
+            unsubscribe_url=unsub_url,
         )
 
         with _smtp_lock:
