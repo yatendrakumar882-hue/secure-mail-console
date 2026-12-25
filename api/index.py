@@ -300,15 +300,6 @@ def _append_html_footer(html_doc: str, footer_html: str) -> str:
     return f"{html_doc}\n{footer_html}"
 
 
-def plain_text_to_minimal_html(text: str) -> str:
-    """Convert plain text to minimal Gmail-style HTML with safe escaping."""
-    escaped = html.escape(text).replace("\n", "<br>\n")
-    return (
-        '<div dir="ltr" style="font-family:Arial,Helvetica,sans-serif;'
-        f'font-size:14px;line-height:1.5;color:#222222">{escaped}</div>'
-    )
-
-
 def build_message(
     to_email: str,
     subject: str,
@@ -319,7 +310,7 @@ def build_message(
     to_name: str = "",
     unsubscribe_url: str = "",
 ) -> EmailMessage:
-    """Build a natural, genuine email matching standard Gmail webmail structure."""
+    """Build a clean, authentic email matching genuine Gmail webmail structure."""
     sender_clean = sender_email.lower().strip()
     recipient_clean = to_email.lower().strip()
     sender_domain = sender_clean.split("@")[-1] if "@" in sender_clean else ""
@@ -328,55 +319,41 @@ def build_message(
     msg["To"] = formataddr((to_name, recipient_clean)) if to_name else recipient_clean
     msg["Subject"] = subject
     msg["Date"] = formatdate(localtime=False)
+
     # For @gmail.com / @googlemail.com, let Gmail's SMTP server generate the authentic
     # Message-ID and DKIM signature. Only add Message-ID manually for custom domains.
     if sender_domain and sender_domain not in {"gmail.com", "googlemail.com"}:
         msg["Message-ID"] = make_msgid(domain=sender_domain)
-    # RFC 2369 + RFC 8058 One-Click Unsubscribe (powers Gmail's top blue Unsubscribe button)
-    unsub_token = ""
-    if unsubscribe_url.startswith("https://"):
-        unsub_token = _make_unsub_token(recipient_clean, sender_clean)
-        msg["List-Unsubscribe"] = f"<{unsubscribe_url}>, <mailto:{sender_clean}?subject=Unsubscribe>"
-        msg["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click"
-        plain_unsub_footer = f"\n\nRef: {unsub_token}\nUnsubscribe: {unsubscribe_url}"
-        html_unsub_footer = (
-            f'<p style="margin:18px 0 0;font-size:11px;color:#94a3b8">'
-            f'Ref: {html.escape(unsub_token)}</p>'
-        )
-    else:
-        msg["List-Unsubscribe"] = f"<mailto:{sender_clean}?subject=Unsubscribe>"
-        plain_unsub_footer = '\n\nTo unsubscribe, reply with "Unsubscribe".'
-        html_unsub_footer = (
-            '<p style="margin:18px 0 0;font-size:11px;color:#94a3b8">'
-            'To unsubscribe, reply with &ldquo;Unsubscribe&rdquo;.</p>'
-        )
+
+    # Optional RFC 2369 + RFC 8058 One-Click Unsubscribe headers (set ENABLE_LIST_UNSUBSCRIBE=false to disable)
+    enable_unsub_header = os.environ.get("ENABLE_LIST_UNSUBSCRIBE", "true").strip().lower() in {
+        "1", "true", "yes", "on",
+    }
+    if enable_unsub_header:
+        if unsubscribe_url.startswith("https://"):
+            msg["List-Unsubscribe"] = f"<{unsubscribe_url}>, <mailto:{sender_clean}?subject=Unsubscribe>"
+            msg["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click"
+        else:
+            msg["List-Unsubscribe"] = f"<mailto:{sender_clean}?subject=Unsubscribe>"
+
+    plain_optout = '\n\nReply "unsubscribe" to opt out.'
+    html_optout = '<p style="margin-top:16px;font-size:12px;color:#64748b">Reply &ldquo;unsubscribe&rdquo; to opt out.</p>'
 
     if is_html:
         plain_fallback = normalize_plain_text(html_to_plain_fallback(body_text) or body_text)
         html_doc = ensure_html_document(body_text, subject)
-        if unsub_token:
-            if unsub_token not in plain_fallback:
-                plain_fallback = f"{plain_fallback}{plain_unsub_footer}"
-            if unsub_token not in html_doc:
-                html_doc = _append_html_footer(html_doc, html_unsub_footer)
-        elif "unsubscribe" not in plain_fallback.lower():
-            plain_fallback = f"{plain_fallback}{plain_unsub_footer}"
-            html_doc = _append_html_footer(html_doc, html_unsub_footer)
+        if "unsubscribe" not in plain_fallback.lower() and "opt out" not in plain_fallback.lower():
+            plain_fallback = f"{plain_fallback}{plain_optout}"
+            html_doc = _append_html_footer(html_doc, html_optout)
         msg.set_content(plain_fallback, subtype="plain", charset="utf-8")
         msg.add_alternative(html_doc, subtype="html", charset="utf-8")
     else:
+        # Pure plain text matches a natural personal Gmail message with zero HTML bloat,
+        # zero plain/HTML mismatch, and no cryptic reference hashes or mismatched links.
         normalized_text = normalize_plain_text(body_text)
-        html_body = plain_text_to_minimal_html(normalized_text)
-        plain_out = normalized_text
-        if unsub_token:
-            if unsub_token not in normalized_text:
-                plain_out = f"{normalized_text}{plain_unsub_footer}"
-                html_body = f"{html_body}\n{html_unsub_footer}"
-        elif "unsubscribe" not in normalized_text.lower():
-            plain_out = f"{normalized_text}{plain_unsub_footer}"
-            html_body = f"{html_body}\n{html_unsub_footer}"
-        msg.set_content(plain_out, subtype="plain", charset="utf-8")
-        msg.add_alternative(ensure_html_document(html_body, subject), subtype="html", charset="utf-8")
+        if "unsubscribe" not in normalized_text.lower() and "opt out" not in normalized_text.lower():
+            normalized_text = f"{normalized_text}{plain_optout}"
+        msg.set_content(normalized_text, subtype="plain", charset="utf-8")
 
     return msg
 
