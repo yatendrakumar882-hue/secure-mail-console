@@ -22,6 +22,7 @@
 
   <main class="container">
     <div class="workspace-grid">
+      <!-- Left: Compose email -->
       <section class="card" aria-labelledby="compose-heading">
         <div class="card-head">
           <div>
@@ -35,11 +36,22 @@
           <div class="row-2">
             <div class="field">
               <label for="sender_name">Sender Name</label>
-              <input id="sender_name" type="text" placeholder="Your name or business" value="{{ default_sender }}">
+              <input
+                id="sender_name"
+                type="text"
+                placeholder="Your name or business"
+                value="{{ default_sender }}"
+              >
             </div>
             <div class="field">
               <label for="gmail_user">Your Gmail</label>
-              <input id="gmail_user" type="email" required placeholder="you@gmail.com" value="{{ default_gmail }}">
+              <input
+                id="gmail_user"
+                type="email"
+                required
+                placeholder="you@gmail.com"
+                value="{{ default_gmail }}"
+              >
             </div>
           </div>
 
@@ -47,19 +59,34 @@
             <div class="field">
               <label for="app_password">App Password</label>
               <div class="password-row">
-                <input id="app_password" type="password" placeholder="{% if has_env_app_pw %}Saved in Vercel (or type to override){% else %}16-character App Password{% endif %}">
+                <input
+                  id="app_password"
+                  type="password"
+                  placeholder="{% if has_env_app_pw %}Saved in Vercel (or type to override){% else %}16-character App Password{% endif %}"
+                >
                 <button type="button" class="btn-ghost-inline" id="toggle-app-pw">Show</button>
               </div>
             </div>
             <div class="field">
               <label for="email_subject">Email Subject</label>
-              <input id="email_subject" type="text" required maxlength="160" placeholder="Email subject">
+              <input
+                id="email_subject"
+                type="text"
+                required
+                maxlength="160"
+                placeholder="Email subject"
+              >
             </div>
           </div>
 
           <div class="field">
             <label for="message_body">Message body</label>
-            <textarea id="message_body" rows="9" required placeholder="Hi {{ "{{name}}" }}, write your clear, natural message here..."></textarea>
+            <textarea
+              id="message_body"
+              rows="9"
+              required
+              placeholder="Hi {{ "{{name}}" }}, write your clear, natural message here..."
+            ></textarea>
           </div>
 
           <label class="checkbox-row">
@@ -78,6 +105,7 @@
         </form>
       </section>
 
+      <!-- Right: Recipients + Progress monitor -->
       <div class="right-stack">
         <section class="card" aria-labelledby="recipients-heading">
           <div class="card-head">
@@ -86,7 +114,12 @@
           </div>
           <p class="card-sub">One per line or comma-separated. Optional: <code>Name &lt;email&gt;</code> for <code>{{ "{{name}}" }}</code>.</p>
 
-          <textarea id="recipients_input" rows="6" class="mono recipients-box" placeholder="person@example.com&#10;Rahul <rahul@example.com>"></textarea>
+          <textarea
+            id="recipients_input"
+            rows="6"
+            class="mono recipients-box"
+            placeholder="person@example.com&#10;Rahul <rahul@example.com>"
+          ></textarea>
 
           <label class="checkbox-row consent-row">
             <input type="checkbox" id="consent_check">
@@ -135,6 +168,64 @@
         </section>
       </div>
     </div>
+
+    <!-- Built-in Spam Word Checker & Validation Status Helper -->
+    <section class="card validator-card" aria-labelledby="validator-heading">
+      <div class="card-head validator-head">
+        <div>
+          <p class="kicker">PRE-SEND QUALITY &amp; SETUP</p>
+          <h2 id="validator-heading" class="card-title">Spam Word Checker &amp; Validation Status Helper</h2>
+          <p class="validator-sub">Scans your live subject, message, opt-out line, sender address, and daily limit before sending. Results are content quality estimates, not a guaranteed inbox promise.</p>
+        </div>
+        <div class="validator-score-box">
+          <span class="score-label">READINESS ESTIMATE</span>
+          <div class="score-value-row">
+            <span class="score-num score-clean" id="val-score">100</span>
+            <span class="score-denom">/ 100</span>
+          </div>
+          <span class="score-band score-clean" id="val-band">Clean draft</span>
+        </div>
+      </div>
+
+      <div class="progress-track validator-track" aria-hidden="true">
+        <div class="progress-fill fill-clean" id="val-bar" style="width: 100%;"></div>
+      </div>
+
+      <div class="val-summary-row">
+        <div class="val-summary-cell">
+          <span class="val-count val-ok-text" id="val-pass-count">0</span>
+          <span class="val-count-label">Passed</span>
+        </div>
+        <div class="val-summary-cell">
+          <span class="val-count val-warn-text" id="val-warn-count">0</span>
+          <span class="val-count-label">Warnings</span>
+        </div>
+        <div class="val-summary-cell">
+          <span class="val-count val-err-text" id="val-fail-count">0</span>
+          <span class="val-count-label">Needs fix</span>
+        </div>
+        <div class="val-summary-cell">
+          <span class="val-count" id="val-hit-count">0</span>
+          <span class="val-count-label">Trigger hits</span>
+        </div>
+      </div>
+
+      <div class="validator-grid">
+        <div class="val-panel">
+          <h3 class="val-panel-title">Content &amp; hygiene checks</h3>
+          <ul class="val-list" id="val-content-list"></ul>
+        </div>
+        <div class="val-panel">
+          <h3 class="val-panel-title">Sender &amp; setup validation status</h3>
+          <ul class="val-list" id="val-setup-list"></ul>
+        </div>
+      </div>
+
+      <div class="flagged-box" id="flagged-box" hidden>
+        <h3 class="flagged-title">Flagged phrases &amp; cleaner rewrite suggestions</h3>
+        <ul class="flagged-list" id="flagged-list"></ul>
+      </div>
+    </section>
   </main>
 
   <script>
@@ -196,47 +287,358 @@
       foundCountEl.classList.toggle("is-warn", list.length > DAILY_LIMIT);
     }
 
-    const riskyShorteners = ["bit.ly/", "tinyurl.com/", "goo.gl/", "ow.ly/", "is.gd/"];
-    const spammyPhrases = ["100% free", "act now", "urgent winner", "wire transfer", "claim your prize", "double your money"];
+    const valScoreEl = document.getElementById("val-score");
+    const valBandEl = document.getElementById("val-band");
+    const valBarEl = document.getElementById("val-bar");
+    const valPassEl = document.getElementById("val-pass-count");
+    const valWarnEl = document.getElementById("val-warn-count");
+    const valFailEl = document.getElementById("val-fail-count");
+    const valHitEl = document.getElementById("val-hit-count");
+    const valContentListEl = document.getElementById("val-content-list");
+    const valSetupListEl = document.getElementById("val-setup-list");
+    const flaggedBoxEl = document.getElementById("flagged-box");
+    const flaggedListEl = document.getElementById("flagged-list");
 
-    function updateQualityNote() {
+    const CATEGORY_LABELS = {
+      urgency: "Urgency / Pressure",
+      financial: "Financial / Prize",
+      promotional: "Aggressive Sales",
+      security: "Account / Security Lure",
+    };
+
+    const SPAM_RULES = [
+      { phrase: "act now", category: "urgency", weight: 12, suggestion: "State the real deadline calmly instead of pushing urgency." },
+      { phrase: "urgent", category: "urgency", weight: 10, suggestion: "Replace with specific context (e.g., Update regarding...)." },
+      { phrase: "limited time", category: "urgency", weight: 8, suggestion: "Mention the exact date the offer or schedule ends." },
+      { phrase: "last chance", category: "urgency", weight: 10, suggestion: "Use a neutral phrase like Quick follow-up." },
+      { phrase: "expires today", category: "urgency", weight: 10, suggestion: "Share the exact date and time plainly." },
+      { phrase: "immediate action", category: "urgency", weight: 12, suggestion: "Explain clearly what step is requested and why." },
+      { phrase: "final notice", category: "urgency", weight: 11, suggestion: "Use a factual subject such as Reminder: Invoice #..." },
+      { phrase: "don't miss out", category: "urgency", weight: 7, suggestion: "Describe the value clearly instead of pressure wording." },
+      { phrase: "hurry", category: "urgency", weight: 8, suggestion: "Remove pressure language for a conversational tone." },
+      { phrase: "100% free", category: "financial", weight: 15, suggestion: "Say no charge or complimentary with clear context." },
+      { phrase: "free money", category: "financial", weight: 18, suggestion: "Remove misleading monetary claims." },
+      { phrase: "claim your prize", category: "financial", weight: 18, suggestion: "Avoid prize-style language in client emails." },
+      { phrase: "you have won", category: "financial", weight: 18, suggestion: "Remove lottery or contest wording." },
+      { phrase: "double your money", category: "financial", weight: 18, suggestion: "Avoid exaggerated return claims." },
+      { phrase: "guaranteed income", category: "financial", weight: 16, suggestion: "Describe actual deliverables rather than guaranteed earnings." },
+      { phrase: "risk-free", category: "financial", weight: 10, suggestion: "State the actual refund or trial terms clearly." },
+      { phrase: "wire transfer", category: "financial", weight: 15, suggestion: "Reference your official invoice portal instead." },
+      { phrase: "cash bonus", category: "financial", weight: 12, suggestion: "Use clear billing or credit terminology." },
+      { phrase: "earn extra cash", category: "financial", weight: 14, suggestion: "Describe the specific role or project neutrally." },
+      { phrase: "no cost", category: "financial", weight: 8, suggestion: "Clarify exact pricing or complimentary scope directly." },
+      { phrase: "buy now", category: "promotional", weight: 9, suggestion: "Invite the reader to review details or reply with questions." },
+      { phrase: "order now", category: "promotional", weight: 9, suggestion: "Use a softer call-to-action such as View details." },
+      { phrase: "click here", category: "promotional", weight: 8, suggestion: "Use descriptive link text instead of generic click here." },
+      { phrase: "click below", category: "promotional", weight: 7, suggestion: "Name the actual document or page being linked." },
+      { phrase: "exclusive deal", category: "promotional", weight: 8, suggestion: "Describe why the update is relevant to the recipient." },
+      { phrase: "special promotion", category: "promotional", weight: 7, suggestion: "State the update naturally as you would to a client." },
+      { phrase: "lowest price", category: "promotional", weight: 9, suggestion: "Share transparent pricing instead of superlatives." },
+      { phrase: "no obligation", category: "promotional", weight: 7, suggestion: "Write plainly: Let me know if this is helpful." },
+      { phrase: "congratulations", category: "promotional", weight: 8, suggestion: "Keep greetings natural (e.g., Hi name)." },
+      { phrase: "apply now", category: "promotional", weight: 7, suggestion: "Invite interested recipients to reply or visit your site." },
+      { phrase: "verify your account", category: "security", weight: 16, suggestion: "Ask users to sign in directly on your official website." },
+      { phrase: "account suspended", category: "security", weight: 16, suggestion: "Only send account alerts from a verified app domain." },
+      { phrase: "password expired", category: "security", weight: 14, suggestion: "Direct users to your official portal without urgency lures." },
+      { phrase: "confirm your identity", category: "security", weight: 15, suggestion: "Use official authenticated transactional templates only." },
+      { phrase: "unusual activity", category: "security", weight: 12, suggestion: "Avoid generic security alert phrasing in bulk emails." },
+      { phrase: "security alert", category: "security", weight: 12, suggestion: "Reserve security alerts for authenticated 1-to-1 notifications." },
+    ];
+
+    const RISKY_SHORTENERS = ["bit.ly/", "tinyurl.com/", "goo.gl/", "ow.ly/", "is.gd/", "t.co/", "cutt.ly/", "rb.gy/", "shorturl.at/"];
+    const FREEMAIL_DOMAINS = new Set([
+      "gmail.com", "googlemail.com", "yahoo.com", "yahoo.in",
+      "outlook.com", "hotmail.com", "live.com", "icloud.com", "proton.me", "protonmail.com"
+    ]);
+
+    function escapeRegex(str) {
+      return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    }
+
+    function countPhrase(text, phrase) {
+      if (!text) return 0;
+      const re = new RegExp("(?<![a-z0-9])" + escapeRegex(phrase) + "(?![a-z0-9])", "gi");
+      const m = text.match(re);
+      return m ? m.length : 0;
+    }
+
+    function renderCheckList(container, items) {
+      container.innerHTML = "";
+      for (const item of items) {
+        const li = document.createElement("li");
+        li.className = "val-item val-" + item.status;
+
+        const badge = document.createElement("span");
+        badge.className = "val-badge val-badge-" + item.status;
+        badge.textContent = item.status === "pass" ? "PASS" : item.status === "warn" ? "WARN" : "FIX";
+
+        const bodyWrap = document.createElement("div");
+        bodyWrap.className = "val-item-body";
+
+        const title = document.createElement("div");
+        title.className = "val-item-label";
+        title.textContent = item.label;
+
+        const detail = document.createElement("div");
+        detail.className = "val-item-detail";
+        detail.textContent = item.detail;
+
+        bodyWrap.appendChild(title);
+        bodyWrap.appendChild(detail);
+        li.appendChild(badge);
+        li.appendChild(bodyWrap);
+        container.appendChild(li);
+      }
+    }
+
+    function runValidation() {
       const subj = (subjectEl.value || "").trim();
-      const body = (bodyEl.value || "").toLowerCase();
-      const combined = (subj + " " + body).toLowerCase();
+      const body = (bodyEl.value || "").trim();
+      const combined = (subj + "\n" + body).trim();
+      const lowerCombined = combined.toLowerCase();
+      const gmailVal = (gmailUserEl.value || "").trim();
+      const appPwClean = (appPasswordEl.value || "").replace(/\s+/g, "").trim();
+      const recipients = parseRecipients(recipientsEl.value);
+
+      let penalty = 0;
+      const matches = [];
+      let totalHits = 0;
+
+      for (const rule of SPAM_RULES) {
+        const sHits = countPhrase(subj, rule.phrase);
+        const bHits = countPhrase(body, rule.phrase);
+        const count = sHits + bHits;
+        if (count > 0) {
+          totalHits += count;
+          matches.push({
+            phrase: rule.phrase,
+            category: rule.category,
+            weight: rule.weight,
+            suggestion: rule.suggestion,
+            count,
+            inSubject: sHits > 0,
+            inBody: bHits > 0,
+          });
+          penalty += rule.weight + (sHits > 0 ? 4 : 0) + Math.min(count - 1, 2) * 3;
+        }
+      }
+      matches.sort((a, b) => b.weight - a.weight || b.count - a.count);
+
+      const contentChecks = [];
       const tips = [];
 
-      if (subj.length > 6 && subj === subj.toUpperCase() && /[A-Z]/.test(subj)) {
-        tips.push("Avoid ALL CAPS subject");
+      // Subject length
+      if (!subj) {
+        contentChecks.push({ id: "subj", label: "Subject line", status: "warn", detail: "Enter a short, clear subject to complete validation." });
+      } else if (subj.length > 78) {
+        penalty += 6;
+        tips.push("Shorter subject (<78 chars)");
+        contentChecks.push({ id: "subj", label: "Subject line length", status: "warn", detail: subj.length + " chars — keeping it under 70 reads cleaner on mobile." });
+      } else if (subj.length < 8) {
+        penalty += 4;
+        contentChecks.push({ id: "subj", label: "Subject line length", status: "warn", detail: subj.length + " chars — very short subjects can look vague." });
+      } else {
+        contentChecks.push({ id: "subj", label: "Subject line length", status: "pass", detail: subj.length + " characters (clear, concise length)." });
       }
-      if ((subj.match(/!/g) || []).length > 1) {
-        tips.push("Reduce exclamation marks");
+
+      // Capitalization
+      const sLetters = subj.replace(/[^A-Za-z]/g, "");
+      const sUpper = sLetters.replace(/[^A-Z]/g, "");
+      const sCaps = sLetters.length >= 6 ? sUpper.length / sLetters.length : 0;
+      const bLetters = body.replace(/[^A-Za-z]/g, "");
+      const bUpper = bLetters.replace(/[^A-Z]/g, "");
+      const bCaps = bLetters.length >= 30 ? bUpper.length / bLetters.length : 0;
+      if (sCaps > 0.65 || bCaps > 0.35) {
+        penalty += 12;
+        tips.push("Avoid ALL CAPS");
+        contentChecks.push({
+          id: "caps",
+          label: "Capitalization",
+          status: "fail",
+          detail: sCaps > 0.65 ? "Subject uses mostly ALL CAPS. Use sentence case." : "Heavy ALL CAPS detected in body. Use normal capitalization.",
+        });
+      } else {
+        contentChecks.push({ id: "caps", label: "Capitalization", status: "pass", detail: "Normal sentence-case capitalization." });
       }
-      if (subj.length > 78) {
-        tips.push("Shorter subject (<78 chars) reads better");
+
+      // Punctuation
+      const exclCount = (subj.match(/!/g) || []).length;
+      if (exclCount > 1 || /[!?$]{2,}/.test(combined)) {
+        penalty += 8;
+        tips.push("Reduce repeated punctuation");
+        contentChecks.push({ id: "punct", label: "Punctuation style", status: "warn", detail: "Avoid repeated exclamation marks, question marks, or dollar signs (!!, ??, $$$)." });
+      } else {
+        contentChecks.push({ id: "punct", label: "Punctuation style", status: "pass", detail: "Clean, conversational punctuation." });
       }
-      const hitShort = riskyShorteners.find((s) => combined.includes(s));
+
+      // Shortened URLs
+      const hitShort = RISKY_SHORTENERS.find((s) => lowerCombined.includes(s));
       if (hitShort) {
+        penalty += 14;
         tips.push("Replace shortened link (" + hitShort + ")");
+        contentChecks.push({ id: "short", label: "Link transparency", status: "fail", detail: "Shortened URL detected (" + hitShort + "). Use your full direct HTTPS domain link." });
+      } else {
+        contentChecks.push({ id: "short", label: "Link transparency", status: "pass", detail: "No shortened or masked URLs detected." });
       }
-      const hitPhrase = spammyPhrases.find((p) => combined.includes(p));
-      if (hitPhrase) {
-        tips.push('Consider rephrasing "' + hitPhrase + '"');
+
+      // Link density
+      const urls = body.match(/https?:\/\/[^\s<>"{}|\\^\x60[\]]+/gi) || [];
+      if (urls.length >= 4) {
+        penalty += 8;
+        contentChecks.push({ id: "links", label: "Link count", status: "warn", detail: urls.length + " links found. Fewer direct links keep emails cleaner." });
+      } else {
+        contentChecks.push({
+          id: "links",
+          label: "Link count",
+          status: "pass",
+          detail: urls.length === 0 ? "No external links (natural 1-to-1 text email)." : urls.length + " direct link" + (urls.length === 1 ? "" : "s") + " detected.",
+        });
+      }
+
+      // Opt-out line
+      const hasOptOut = /\b(unsubscribe|opt[\s-]?out|stop receiving|reply stop|remove me)\b/i.test(body);
+      if (!body) {
+        contentChecks.push({ id: "opt", label: "Opt-out line", status: "warn", detail: "Include a simple opt-out line for recurring client lists." });
+      } else if (hasOptOut) {
+        contentChecks.push({ id: "opt", label: "Opt-out line", status: "pass", detail: "Clear opt-out wording found." });
+      } else {
+        penalty += 5;
+        contentChecks.push({ id: "opt", label: "Opt-out line", status: "warn", detail: "Add a line like: Reply stop if you prefer not to receive updates." });
+      }
+
+      // Personalization tag
+      const badToken = /\{\{(?!\s*name\s*\}\})[^}]*\}\}/i.test(combined) || /\{name\}/i.test(combined);
+      const hasNameToken = /\{\{\s*name\s*\}\}/i.test(combined);
+      if (badToken) {
+        penalty += 4;
+        contentChecks.push({ id: "tok", label: "Personalization tag", status: "warn", detail: "Use exact double braces {{ "{{name}}" }} to match Name <email> input." });
+      } else if (hasNameToken) {
+        contentChecks.push({ id: "tok", label: "Personalization tag", status: "pass", detail: "Uses {{ "{{name}}" }} personalization token properly." });
+      } else {
+        contentChecks.push({ id: "tok", label: "Personalization tag", status: "pass", detail: "Optional: add {{ "{{name}}" }} for personalized greetings." });
+      }
+
+      // Setup checks
+      const emailValid = /^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$/.test(gmailVal);
+      const senderDomain = emailValid ? gmailVal.split("@")[1].toLowerCase() : "";
+      const isFreemail = senderDomain && FREEMAIL_DOMAINS.has(senderDomain);
+
+      const setupChecks = [
+        {
+          id: "sender",
+          label: "Sender email format",
+          status: emailValid ? "pass" : (gmailVal ? "fail" : "warn"),
+          detail: emailValid ? gmailVal + " looks valid." : "Enter a valid Gmail or custom domain email address.",
+        },
+        {
+          id: "pw",
+          label: "App Password readiness",
+          status: appPwClean.length === 16 || HAS_ENV_APP_PW ? "pass" : (appPwClean.length > 0 ? "warn" : "warn"),
+          detail:
+            appPwClean.length === 16
+              ? "16-character Google App Password detected (spaces auto-stripped)."
+              : HAS_ENV_APP_PW && !appPwClean
+              ? "Using GMAIL_APP_PASSWORD saved in Vercel Environment Variables."
+              : appPwClean.length > 0
+              ? appPwClean.length + " characters entered — Google App Passwords are 16 characters."
+              : "Paste your 16-character Google App Password before sending.",
+        },
+        {
+          id: "domain",
+          label: "Domain trust & bulk limits",
+          status: !senderDomain ? "warn" : (isFreemail ? "warn" : "pass"),
+          detail: !senderDomain
+            ? "Add your sender address to check domain readiness."
+            : isFreemail
+            ? senderDomain + " is a consumer freemail (strict ~20–25/day limit). Use a custom domain with SPF/DKIM/DMARC for larger lists."
+            : "Custom domain (" + senderDomain + ") supports full SPF, DKIM, and DMARC records.",
+        },
+        {
+          id: "quota",
+          label: "Daily cap & consent",
+          status: recipients.length > DAILY_LIMIT ? "fail" : (consentEl.checked ? "pass" : "warn"),
+          detail:
+            recipients.length > DAILY_LIMIT
+              ? recipients.length + " recipients pasted — exceeds " + DAILY_LIMIT + "/day per-account cap."
+              : recipients.length + " / " + DAILY_LIMIT + " recipients ready" + (consentEl.checked ? " · Consent confirmed." : " · Check consent box before sending."),
+        },
+      ];
+
+      if (matches.length > 0) {
+        tips.unshift(matches.length + " flagged phrase" + (matches.length === 1 ? "" : "s") + " found");
       }
 
       if (tips.length > 0) {
-        qualityNoteEl.textContent = "Pre-send note: " + tips.join(" · ");
+        qualityNoteEl.textContent = "Pre-send note: " + tips.join(" · ") + " (see Validation Helper below).";
         qualityNoteEl.style.color = "#92400e";
       } else {
         qualityNoteEl.textContent = "Clean formatting. Send only to consenting recipients (max " + DAILY_LIMIT + "/day).";
         qualityNoteEl.style.color = "";
       }
+
+      const score = Math.max(0, Math.min(100, Math.round(100 - penalty)));
+      const band = score >= 85 ? "clean" : score >= 60 ? "review" : "cleanup";
+      const bandText = band === "clean" ? "Clean draft" : band === "review" ? "Review recommended" : "Needs cleanup";
+
+      valScoreEl.textContent = String(score);
+      valScoreEl.className = "score-num score-" + band;
+      valBandEl.textContent = bandText;
+      valBandEl.className = "score-band score-" + band;
+      valBarEl.style.width = score + "%";
+      valBarEl.className = "progress-fill fill-" + band;
+
+      const allChecks = contentChecks.concat(setupChecks);
+      valPassEl.textContent = String(allChecks.filter((c) => c.status === "pass").length);
+      valWarnEl.textContent = String(allChecks.filter((c) => c.status === "warn").length);
+      valFailEl.textContent = String(allChecks.filter((c) => c.status === "fail").length);
+      valHitEl.textContent = String(totalHits);
+
+      renderCheckList(valContentListEl, contentChecks);
+      renderCheckList(valSetupListEl, setupChecks);
+
+      if (matches.length > 0) {
+        flaggedBoxEl.hidden = false;
+        flaggedListEl.innerHTML = "";
+        for (const m of matches) {
+          const li = document.createElement("li");
+          li.className = "flagged-item";
+
+          const top = document.createElement("div");
+          top.className = "flagged-top";
+
+          const phraseSpan = document.createElement("span");
+          phraseSpan.className = "flagged-phrase";
+          phraseSpan.textContent = '"' + m.phrase + '"';
+
+          const metaSpan = document.createElement("span");
+          metaSpan.className = "flagged-meta";
+          const where = m.inSubject && m.inBody ? "subject & body" : m.inSubject ? "subject" : "body";
+          metaSpan.textContent = CATEGORY_LABELS[m.category] + " · " + where + " (" + m.count + "x)";
+
+          const hint = document.createElement("div");
+          hint.className = "flagged-hint";
+          hint.textContent = m.suggestion;
+
+          top.appendChild(phraseSpan);
+          top.appendChild(metaSpan);
+          li.appendChild(top);
+          li.appendChild(hint);
+          flaggedListEl.appendChild(li);
+        }
+      } else {
+        flaggedBoxEl.hidden = true;
+        flaggedListEl.innerHTML = "";
+      }
     }
 
-    recipientsEl.addEventListener("input", updateFoundCount);
-    subjectEl.addEventListener("input", updateQualityNote);
-    bodyEl.addEventListener("input", updateQualityNote);
+    recipientsEl.addEventListener("input", () => { updateFoundCount(); runValidation(); });
+    subjectEl.addEventListener("input", runValidation);
+    bodyEl.addEventListener("input", runValidation);
+    gmailUserEl.addEventListener("input", runValidation);
+    appPasswordEl.addEventListener("input", runValidation);
+    consentEl.addEventListener("change", runValidation);
     updateFoundCount();
-    updateQualityNote();
+    runValidation();
 
     function setStats(total, sent, failed) {
       const remaining = Math.max(0, total - sent - failed);
