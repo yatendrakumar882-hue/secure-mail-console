@@ -32,6 +32,7 @@ app = Flask(
     static_folder=os.path.join(BASE_DIR, "static"),
 )
 
+# Uses SESSION_SECRET (or SECRET_KEY fallback) from Vercel Environment Variables
 _configured_secret = (
     os.environ.get("SESSION_SECRET", "").strip()
     or os.environ.get("SECRET_KEY", "").strip()
@@ -48,6 +49,7 @@ EMAIL_REGEX = re.compile(r"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$")
 TAG_STRIP_REGEX = re.compile(r"<[^>]+>")
 APP_TITLE = os.environ.get("APP_TITLE", "Secure Mail Console").strip() or "Secure Mail Console"
 
+# Per-account daily sending cap (max 25 emails per account per day)
 DAILY_LIMIT = 25
 MAX_CHUNK_SIZE = 5
 _daily_usage: dict[str, dict[str, object]] = {}
@@ -69,7 +71,8 @@ def _account_bucket(account_email: str) -> dict[str, object]:
 
 def get_remaining_quota(account_email: str) -> int:
     bucket = _account_bucket(account_email)
-    return max(0, DAILY_LIMIT - int(bucket.get("count", 0)))
+    used = int(bucket.get("count", 0))
+    return max(0, DAILY_LIMIT - used)
 
 
 def record_sent(account_email: str, count: int) -> None:
@@ -137,11 +140,13 @@ def normalize_plain_text(text: str) -> str:
 
 
 def apply_personalization(template_text: str, recipient_name: str) -> str:
+    """Replace optional {{name}} token cleanly when sending individual client emails."""
     safe_name = recipient_name.strip() or "there"
     return template_text.replace("{{name}}", safe_name)
 
 
 def parse_recipient_entry(entry: object) -> tuple[str, str]:
+    """Accept either dict {email, name}, 'email', or 'Name <email>'."""
     if isinstance(entry, dict):
         return clean_header(str(entry.get("email", ""))), clean_header(str(entry.get("name", "")))
     raw = clean_header(str(entry))
@@ -159,6 +164,7 @@ def build_message(
     sender_email: str,
     is_html: bool,
 ) -> EmailMessage:
+    """Build a natural, genuine email matching standard Gmail webmail structure."""
     sender_domain = sender_email.split("@")[-1].lower() if "@" in sender_email else ""
     msg = EmailMessage()
     msg["From"] = formataddr((sender_name, sender_email)) if sender_name != sender_email else sender_email
@@ -246,7 +252,7 @@ def logout():
 @login_required
 def index():
     default_gmail = clean_header(os.environ.get("GMAIL_USER", ""))
-    default_sender = clean_header(os.environ.get("SENDER_NAME", ""))
+    default_sender = clean_header(os.environ.get("SENDER_NAME", "") or "Secure Mail Console")
     has_env_app_pw = bool(os.environ.get("GMAIL_APP_PASSWORD", "").strip())
 
     return render_template(
@@ -275,6 +281,7 @@ def api_send():
 
     gmail_user = clean_header(str(data.get("gmail_user", ""))) or clean_header(os.environ.get("GMAIL_USER", ""))
     raw_password = str(data.get("app_password", "")) or os.environ.get("GMAIL_APP_PASSWORD", "")
+    # Google shows App Passwords in 4 groups separated by spaces; strip them automatically.
     app_password = raw_password.replace(" ", "").strip()
 
     sender_name = clean_header(str(data.get("sender_name", ""))) or gmail_user
@@ -294,6 +301,7 @@ def api_send():
     if not isinstance(raw_recipients, list) or not raw_recipients:
         return jsonify({"ok": False, "error": "No recipients provided."}), 400
 
+    # Keep chunks small for fast Vercel response and live UI progress updates
     parsed_recipients = []
     for raw_item in raw_recipients[:MAX_CHUNK_SIZE]:
         addr, rec_name = parse_recipient_entry(raw_item)
