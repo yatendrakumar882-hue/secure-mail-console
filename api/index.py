@@ -1,3 +1,4 @@
+import hashlib
 import html
 import hmac
 import os
@@ -5,7 +6,7 @@ import re
 import secrets
 import smtplib
 import ssl
-import time
+import threading
 from datetime import datetime, timezone
 from email.message import EmailMessage
 from email.utils import formataddr, formatdate, make_msgid
@@ -50,9 +51,69 @@ TAG_STRIP_REGEX = re.compile(r"<[^>]+>")
 APP_TITLE = os.environ.get("APP_TITLE", "Secure Mail Console").strip() or "Secure Mail Console"
 
 # Per-account daily sending cap (max 25 emails per account per day)
+# Sends strictly 1 email per request while reusing the active SMTP SSL socket for fast speed.
 DAILY_LIMIT = 25
-MAX_CHUNK_SIZE = 5
+MAX_CHUNK_SIZE = 1
 _daily_usage: dict[str, dict[str, object]] = {}
+
+_smtp_lock = threading.Lock()
+_smtp_conn: smtplib.SMTP | None = None
+_smtp_key: tuple[str, int, str, str] | None = None
+
+
+def _close_smtp_locked() -> None:
+    global _smtp_conn, _smtp_key
+    if _smtp_conn is not None:
+        try:
+            _smtp_conn.quit()
+        except Exception:
+            try:
+                _smtp_conn.close()
+            except Exception:
+                pass
+    _smtp_conn = None
+    _smtp_key = None
+
+
+def _get_smtp_locked(
+    host: str, port: int, gmail_user: str, app_password: str, use_ssl: bool
+) -> smtplib.SMTP:
+    global _smtp_conn, _smtp_key
+    # Hash password in memory key so plaintext credentials are never cached alongside socket state
+    pw_digest = hashlib.sha256(app_password.encode("utf-8")).hexdigest()
+    key = (host, port, gmail_user.lower(), pw_digest)
+
+    if _smtp_conn is not None and _smtp_key == key:
+        try:
+            status, _ = _smtp_conn.noop()
+            if status == 250:
+                return _smtp_conn
+        except Exception:
+            pass
+        _close_smtp_locked()
+    elif _smtp_conn is not None:
+        _close_smtp_locked()
+
+    context = ssl.create_default_context()
+    smtp_cls = smtplib.SMTP_SSL if use_ssl else smtplib.SMTP
+    kwargs = {"timeout": 10, "context": context} if use_ssl else {"timeout": 10}
+    server = smtp_cls(host, port, **kwargs)
+    try:
+        if not use_ssl:
+            server.ehlo()
+            server.starttls(context=context)
+            server.ehlo()
+        server.login(gmail_user, app_password)
+    except Exception:
+        try:
+            server.close()
+        except Exception:
+            pass
+        raise
+
+    _smtp_conn = server
+    _smtp_key = key
+    return server
 
 
 def _today_utc() -> str:
@@ -303,7 +364,7 @@ def api_send():
     if not isinstance(raw_recipients, list) or not raw_recipients:
         return jsonify({"ok": False, "error": "No recipients provided."}), 400
 
-    # Keep chunks small and deduplicated for fast Vercel responses
+    # Keep chunks strictly 1-by-1 and deduplicated for live progress and clean sending
     parsed_recipients = []
     seen_in_chunk: set[str] = set()
     for raw_item in raw_recipients[:MAX_CHUNK_SIZE]:
@@ -336,60 +397,69 @@ def api_send():
         port = 465
     use_ssl = port == 465
 
-    context = ssl.create_default_context()
+    is_last = bool(data.get("is_last", False))
     results: list[dict[str, object]] = []
     sent_count = 0
     fatal_error = ""
 
-    try:
-        smtp_cls = smtplib.SMTP_SSL if use_ssl else smtplib.SMTP
-        kwargs = {"timeout": 12, "context": context} if use_ssl else {"timeout": 12}
-        with smtp_cls(host, port, **kwargs) as server:
-            if not use_ssl:
-                server.ehlo()
-                server.starttls(context=context)
-                server.ehlo()
-            server.login(gmail_user, app_password)
+    recipient, rec_name = allowed_recipients[0] if allowed_recipients else ("", "")
 
-            for idx, (recipient, rec_name) in enumerate(allowed_recipients):
-                if not is_valid_email(recipient):
-                    results.append({"email": recipient, "ok": False, "detail": "Invalid email format"})
-                    continue
-                personal_subject = clean_header(apply_personalization(subject, rec_name))
-                personal_body = apply_personalization(body, rec_name)
-                msg = build_message(
-                    to_email=recipient,
-                    subject=personal_subject,
-                    body_text=personal_body,
-                    sender_name=sender_name,
-                    sender_email=gmail_user,
-                    is_html=is_html,
-                    to_name=rec_name,
-                )
+    if allowed_recipients and not is_valid_email(recipient):
+        results.append({"email": recipient, "ok": False, "detail": "Invalid email format"})
+    elif allowed_recipients:
+        personal_subject = clean_header(apply_personalization(subject, rec_name))
+        personal_body = apply_personalization(body, rec_name)
+        msg = build_message(
+            to_email=recipient,
+            subject=personal_subject,
+            body_text=personal_body,
+            sender_name=sender_name,
+            sender_email=gmail_user,
+            is_html=is_html,
+            to_name=rec_name,
+        )
+
+        with _smtp_lock:
+            try:
+                server = _get_smtp_locked(host, port, gmail_user, app_password, use_ssl)
                 try:
                     server.send_message(msg)
-                    sent_count += 1
-                    results.append({"email": recipient, "ok": True, "detail": "Sent"})
-                except smtplib.SMTPException as exc:
-                    results.append({"email": recipient, "ok": False, "detail": str(exc)[:140]})
-                if idx < len(allowed_recipients) - 1:
-                    time.sleep(0.3)
-    except smtplib.SMTPAuthenticationError:
-        fatal_error = (
-            "Gmail authentication failed. Enable 2-Step Verification and use your "
-            "16-character Google App Password (not your regular Gmail password)."
-        )
-        return jsonify({
-            "ok": False,
-            "fatal": True,
-            "error": fatal_error,
-            "remaining_today": remaining,
-            "results": [],
-        }), 401
-    except (smtplib.SMTPException, OSError) as exc:
-        fatal_error = f"SMTP error: {exc}"
-        for recipient, _ in allowed_recipients[len(results):]:
-            results.append({"email": recipient, "ok": False, "detail": fatal_error[:140]})
+                except smtplib.SMTPServerDisconnected:
+                    _close_smtp_locked()
+                    server = _get_smtp_locked(host, port, gmail_user, app_password, use_ssl)
+                    server.send_message(msg)
+
+                sent_count = 1
+                results.append({"email": recipient, "ok": True, "detail": "Sent"})
+                if is_last:
+                    _close_smtp_locked()
+            except smtplib.SMTPAuthenticationError:
+                _close_smtp_locked()
+                fatal_error = (
+                    "Gmail authentication failed. Enable 2-Step Verification and use your "
+                    "16-character Google App Password (not your regular Gmail password)."
+                )
+                return jsonify({
+                    "ok": False,
+                    "fatal": True,
+                    "error": fatal_error,
+                    "remaining_today": remaining,
+                    "results": [],
+                }), 401
+            except smtplib.SMTPResponseException as exc:
+                if exc.smtp_code in (421, 450, 451, 452, 454, 530, 535):
+                    _close_smtp_locked()
+                    fatal_error = f"SMTP error: {exc.smtp_code} {exc.smtp_error.decode(errors='ignore') if isinstance(exc.smtp_error, bytes) else exc.smtp_error}"[:140]
+                else:
+                    fatal_error = ""
+                results.append({"email": recipient, "ok": False, "detail": str(exc)[:140]})
+            except (smtplib.SMTPException, OSError) as exc:
+                _close_smtp_locked()
+                fatal_error = f"SMTP error: {exc}"
+                results.append({"email": recipient, "ok": False, "detail": fatal_error[:140]})
+            finally:
+                if is_last:
+                    _close_smtp_locked()
 
     for recipient, _ in skipped_recipients:
         results.append({"email": recipient, "ok": False, "detail": f"Daily limit reached ({DAILY_LIMIT}/day)"})
