@@ -7,6 +7,7 @@ import secrets
 import smtplib
 import ssl
 import threading
+import time
 from datetime import datetime, timezone
 from email.message import EmailMessage
 from email.utils import formataddr, formatdate, make_msgid
@@ -60,10 +61,12 @@ _daily_usage: dict[str, dict[str, object]] = {}
 _smtp_lock = threading.Lock()
 _smtp_conn: smtplib.SMTP | None = None
 _smtp_key: tuple[str, int, str, str] | None = None
+_smtp_last_used: float = 0.0
+_SMTP_IDLE_NOOP_SECS = 15.0
 
 
 def _close_smtp_locked() -> None:
-    global _smtp_conn, _smtp_key
+    global _smtp_conn, _smtp_key, _smtp_last_used
     if _smtp_conn is not None:
         try:
             _smtp_conn.quit()
@@ -74,20 +77,24 @@ def _close_smtp_locked() -> None:
                 pass
     _smtp_conn = None
     _smtp_key = None
+    _smtp_last_used = 0.0
 
 
 def _get_smtp_locked(
     host: str, port: int, gmail_user: str, app_password: str, use_ssl: bool
 ) -> smtplib.SMTP:
-    global _smtp_conn, _smtp_key
+    global _smtp_conn, _smtp_key, _smtp_last_used
     # Hash password in memory key so plaintext credentials are never cached alongside socket state
     pw_digest = hashlib.sha256(app_password.encode("utf-8")).hexdigest()
     key = (host, port, gmail_user.lower(), pw_digest)
 
     if _smtp_conn is not None and _smtp_key == key:
+        if (time.monotonic() - _smtp_last_used) < _SMTP_IDLE_NOOP_SECS:
+            return _smtp_conn
         try:
             status, _ = _smtp_conn.noop()
             if status == 250:
+                _smtp_last_used = time.monotonic()
                 return _smtp_conn
         except Exception:
             pass
@@ -97,7 +104,7 @@ def _get_smtp_locked(
 
     context = ssl.create_default_context()
     smtp_cls = smtplib.SMTP_SSL if use_ssl else smtplib.SMTP
-    kwargs = {"timeout": 10, "context": context} if use_ssl else {"timeout": 10}
+    kwargs = {"timeout": 8, "context": context} if use_ssl else {"timeout": 8}
     server = smtp_cls(host, port, **kwargs)
     try:
         if not use_ssl:
@@ -114,6 +121,7 @@ def _get_smtp_locked(
 
     _smtp_conn = server
     _smtp_key = key
+    _smtp_last_used = time.monotonic()
     return server
 
 
@@ -269,6 +277,17 @@ def parse_recipient_entry(entry: object) -> tuple[str, str]:
     return raw, ""
 
 
+def _append_html_footer(html_doc: str, footer_html: str) -> str:
+    if re.search(r"(?i)</body>", html_doc):
+        return re.sub(
+            r"(?i)</body>",
+            lambda match: f"{footer_html}\n{match.group(0)}",
+            html_doc,
+            count=1,
+        )
+    return f"{html_doc}\n{footer_html}"
+
+
 def build_message(
     to_email: str,
     subject: str,
@@ -294,15 +313,32 @@ def build_message(
     if unsubscribe_url.startswith("https://"):
         msg["List-Unsubscribe"] = f"<{unsubscribe_url}>, <mailto:{sender_email}?subject=Unsubscribe>"
         msg["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click"
+        plain_unsub_footer = f"\n\n--\nUnsubscribe: {unsubscribe_url}"
+        safe_unsub_url = html.escape(unsubscribe_url, quote=True)
+        html_unsub_footer = (
+            f'<p style="margin-top:20px;font-size:12px;color:#64748b">'
+            f'<a href="{safe_unsub_url}" style="color:#64748b">Unsubscribe</a></p>'
+        )
     else:
         msg["List-Unsubscribe"] = f"<mailto:{sender_email}?subject=Unsubscribe>"
+        plain_unsub_footer = '\n\n--\nTo unsubscribe, reply with "Unsubscribe".'
+        html_unsub_footer = (
+            '<p style="margin-top:20px;font-size:12px;color:#64748b">'
+            'To unsubscribe, reply with &ldquo;Unsubscribe&rdquo;.</p>'
+        )
 
     if is_html:
         plain_fallback = normalize_plain_text(html_to_plain_fallback(body_text) or body_text)
+        html_doc = ensure_html_document(body_text, subject)
+        if "unsubscribe" not in plain_fallback.lower():
+            plain_fallback = f"{plain_fallback}{plain_unsub_footer}"
+            html_doc = _append_html_footer(html_doc, html_unsub_footer)
         msg.set_content(plain_fallback, subtype="plain", charset="utf-8")
-        msg.add_alternative(ensure_html_document(body_text, subject), subtype="html", charset="utf-8")
+        msg.add_alternative(html_doc, subtype="html", charset="utf-8")
     else:
         normalized_text = normalize_plain_text(body_text)
+        if "unsubscribe" not in normalized_text.lower():
+            normalized_text = f"{normalized_text}{plain_unsub_footer}"
         msg.set_content(normalized_text, subtype="plain", charset="utf-8")
 
     return msg
@@ -410,7 +446,7 @@ def logout():
 @login_required
 def index():
     default_gmail = clean_header(os.environ.get("GMAIL_USER", ""))
-    default_sender = clean_header(os.environ.get("SENDER_NAME", "") or "Secure Mail Console")
+    default_sender = clean_header(os.environ.get("SENDER_NAME", ""))
     has_env_app_pw = bool(os.environ.get("GMAIL_APP_PASSWORD", "").strip())
 
     return render_template(
@@ -428,6 +464,7 @@ def index():
 @app.route("/api/send", methods=["POST"])
 @login_required
 def api_send():
+    global _smtp_last_used
     csrf_header = request.headers.get("X-CSRF-Token", "")
     if not verify_csrf(csrf_header):
         return jsonify({"ok": False, "error": "Invalid CSRF token. Refresh the page."}), 403
@@ -459,7 +496,7 @@ def api_send():
     if not isinstance(raw_recipients, list) or not raw_recipients:
         return jsonify({"ok": False, "error": "No recipients provided."}), 400
 
-    # Keep chunks strictly 1-by-1 and deduplicated for live progress and clean sending
+    # Keep chunks small and deduplicated for fast Vercel responses
     parsed_recipients = []
     seen_in_chunk: set[str] = set()
     for raw_item in raw_recipients[:MAX_CHUNK_SIZE]:
@@ -523,11 +560,12 @@ def api_send():
                 server = _get_smtp_locked(host, port, gmail_user, app_password, use_ssl)
                 try:
                     server.send_message(msg)
-                except smtplib.SMTPServerDisconnected:
+                except (smtplib.SMTPServerDisconnected, BrokenPipeError, ConnectionResetError):
                     _close_smtp_locked()
                     server = _get_smtp_locked(host, port, gmail_user, app_password, use_ssl)
                     server.send_message(msg)
 
+                _smtp_last_used = time.monotonic()
                 sent_count = 1
                 results.append({"email": recipient, "ok": True, "detail": "Sent"})
                 if is_last:
