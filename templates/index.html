@@ -325,6 +325,8 @@
       if (isProcessingQueue) return;
       isProcessingQueue = true;
       stopRequested = false;
+      sendAllBtn.disabled = true;
+      sendAllBtn.textContent = "Sending";
       stopBtn.disabled = false;
       liveStateEl.textContent = "Sending";
 
@@ -445,12 +447,15 @@
 
       activeController = null;
       isProcessingQueue = false;
+      sendAllBtn.disabled = false;
+      sendAllBtn.textContent = "Send All";
       stopBtn.disabled = true;
     }
 
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
-      // Snapshot current form values immediately so editing fields for another account never interrupts active sending
+      if (isProcessingQueue) return;
+      // Snapshot current form values immediately so editing fields while sending never interrupts active sending
       const job = {
         id: ++queueCounter,
         gmailUser: gmailUserEl.value.trim(),
@@ -474,25 +479,14 @@
         return setStatus("Please confirm these recipients agreed to receive this email.", "err");
       }
 
-      if (!isProcessingQueue) {
-        queueTotal = 0;
-        queueSent = 0;
-        queueFailed = 0;
-        activityLog.innerHTML = "";
-      }
+      queueTotal = job.recipients.length;
+      queueSent = 0;
+      queueFailed = 0;
+      activityLog.innerHTML = "";
 
       sendQueue.push(job);
-      queueTotal += job.recipients.length;
       setStats(queueTotal, queueSent, queueFailed);
-
-      if (isProcessingQueue) {
-        appendLog(job.gmailUser, true, "Queued (" + job.recipients.length + " recipients) — active send unaffected");
-        setStatus("Queued " + job.gmailUser + " (" + job.recipients.length + " recipients). Queued IDs: " + sendQueue.length + ".", "");
-      } else {
-        setStatus("Connecting to Gmail SMTP and sending...", "");
-      }
-
-      // Keep Send All enabled so user can fill & queue another account while sending continues
+      setStatus("Connecting to Gmail SMTP and sending...", "");
       processQueue();
     });
   </script>
