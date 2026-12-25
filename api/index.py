@@ -58,11 +58,12 @@ DAILY_LIMIT = 25
 MAX_CHUNK_SIZE = 1
 _daily_usage: dict[str, dict[str, object]] = {}
 
+_SSL_CONTEXT = ssl.create_default_context()
 _smtp_lock = threading.Lock()
 _smtp_conn: smtplib.SMTP | None = None
 _smtp_key: tuple[str, int, str, str] | None = None
 _smtp_last_used: float = 0.0
-_SMTP_IDLE_NOOP_SECS = 15.0
+_SMTP_IDLE_NOOP_SECS = 25.0
 
 
 def _close_smtp_locked() -> None:
@@ -102,14 +103,13 @@ def _get_smtp_locked(
     elif _smtp_conn is not None:
         _close_smtp_locked()
 
-    context = ssl.create_default_context()
     smtp_cls = smtplib.SMTP_SSL if use_ssl else smtplib.SMTP
-    kwargs = {"timeout": 8, "context": context} if use_ssl else {"timeout": 8}
+    kwargs = {"timeout": 6, "context": _SSL_CONTEXT} if use_ssl else {"timeout": 6}
     server = smtp_cls(host, port, **kwargs)
     try:
         if not use_ssl:
             server.ehlo()
-            server.starttls(context=context)
+            server.starttls(context=_SSL_CONTEXT)
             server.ehlo()
         server.login(gmail_user, app_password)
     except Exception:
@@ -195,8 +195,10 @@ def _build_unsub_url(recipient_email: str, sender_email: str) -> str:
     base = _get_public_base_url()
     if not base.startswith("https://"):
         return ""
-    token = _make_unsub_token(recipient_email, sender_email)
-    query = urlencode({"e": recipient_email, "s": sender_email, "t": token})
+    rec_clean = recipient_email.lower().strip()
+    snd_clean = sender_email.lower().strip()
+    token = _make_unsub_token(rec_clean, snd_clean)
+    query = urlencode({"e": rec_clean, "s": snd_clean, "t": token})
     return f"{base}/unsubscribe?{query}"
 
 
@@ -288,6 +290,15 @@ def _append_html_footer(html_doc: str, footer_html: str) -> str:
     return f"{html_doc}\n{footer_html}"
 
 
+def plain_text_to_minimal_html(text: str) -> str:
+    """Convert plain text to minimal Gmail-style HTML with safe escaping."""
+    escaped = html.escape(text).replace("\n", "<br>\n")
+    return (
+        '<div dir="ltr" style="font-family:Arial,Helvetica,sans-serif;'
+        f'font-size:14px;line-height:1.5;color:#222222">{escaped}</div>'
+    )
+
+
 def build_message(
     to_email: str,
     subject: str,
@@ -311,19 +322,21 @@ def build_message(
         msg["Message-ID"] = make_msgid(domain=sender_domain)
     # RFC 2369 + RFC 8058 One-Click Unsubscribe (only emit One-Click when HTTPS URL is present)
     if unsubscribe_url.startswith("https://"):
+        unsub_token = _make_unsub_token(to_email, sender_email)
         msg["List-Unsubscribe"] = f"<{unsubscribe_url}>, <mailto:{sender_email}?subject=Unsubscribe>"
         msg["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click"
-        plain_unsub_footer = f"\n\n--\nUnsubscribe: {unsubscribe_url}"
+        plain_unsub_footer = f"\n\nUnsubscribe {unsub_token}: {unsubscribe_url}"
         safe_unsub_url = html.escape(unsubscribe_url, quote=True)
         html_unsub_footer = (
-            f'<p style="margin-top:20px;font-size:12px;color:#64748b">'
-            f'<a href="{safe_unsub_url}" style="color:#64748b">Unsubscribe</a></p>'
+            f'<p style="margin:18px 0 0;font-size:12px;color:#64748b">'
+            f'<a href="{safe_unsub_url}" style="color:#64748b;text-decoration:underline">Unsubscribe</a>'
+            f' {html.escape(unsub_token)}</p>'
         )
     else:
         msg["List-Unsubscribe"] = f"<mailto:{sender_email}?subject=Unsubscribe>"
-        plain_unsub_footer = '\n\n--\nTo unsubscribe, reply with "Unsubscribe".'
+        plain_unsub_footer = '\n\nTo unsubscribe, reply with "Unsubscribe".'
         html_unsub_footer = (
-            '<p style="margin-top:20px;font-size:12px;color:#64748b">'
+            '<p style="margin:18px 0 0;font-size:12px;color:#64748b">'
             'To unsubscribe, reply with &ldquo;Unsubscribe&rdquo;.</p>'
         )
 
@@ -337,9 +350,13 @@ def build_message(
         msg.add_alternative(html_doc, subtype="html", charset="utf-8")
     else:
         normalized_text = normalize_plain_text(body_text)
+        html_body = plain_text_to_minimal_html(normalized_text)
+        plain_out = normalized_text
         if "unsubscribe" not in normalized_text.lower():
-            normalized_text = f"{normalized_text}{plain_unsub_footer}"
-        msg.set_content(normalized_text, subtype="plain", charset="utf-8")
+            plain_out = f"{normalized_text}{plain_unsub_footer}"
+            html_body = f"{html_body}\n{html_unsub_footer}"
+        msg.set_content(plain_out, subtype="plain", charset="utf-8")
+        msg.add_alternative(ensure_html_document(html_body, subject), subtype="html", charset="utf-8")
 
     return msg
 
@@ -560,7 +577,7 @@ def api_send():
                 server = _get_smtp_locked(host, port, gmail_user, app_password, use_ssl)
                 try:
                     server.send_message(msg)
-                except (smtplib.SMTPServerDisconnected, BrokenPipeError, ConnectionResetError):
+                except (smtplib.SMTPServerDisconnected, BrokenPipeError, ConnectionResetError, TimeoutError):
                     _close_smtp_locked()
                     server = _get_smtp_locked(host, port, gmail_user, app_password, use_ssl)
                     server.send_message(msg)
@@ -568,8 +585,6 @@ def api_send():
                 _smtp_last_used = time.monotonic()
                 sent_count = 1
                 results.append({"email": recipient, "ok": True, "detail": "Sent"})
-                if is_last:
-                    _close_smtp_locked()
             except smtplib.SMTPAuthenticationError:
                 _close_smtp_locked()
                 fatal_error = (
