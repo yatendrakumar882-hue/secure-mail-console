@@ -133,7 +133,8 @@ def html_to_plain_fallback(raw_html: str) -> str:
 
 
 def normalize_plain_text(text: str) -> str:
-    cleaned = (text or "").replace("\r\n", "\n").replace("\r", "\n")
+    cleaned = (text or "").replace("\u00a0", " ").replace("\ufeff", "")
+    cleaned = cleaned.replace("\r\n", "\n").replace("\r", "\n")
     cleaned = re.sub(r"[ \t]+\n", "\n", cleaned)
     cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
     return cleaned.strip()
@@ -163,12 +164,13 @@ def build_message(
     sender_name: str,
     sender_email: str,
     is_html: bool,
+    to_name: str = "",
 ) -> EmailMessage:
     """Build a natural, genuine email matching standard Gmail webmail structure."""
     sender_domain = sender_email.split("@")[-1].lower() if "@" in sender_email else ""
     msg = EmailMessage()
     msg["From"] = formataddr((sender_name, sender_email)) if sender_name != sender_email else sender_email
-    msg["To"] = to_email
+    msg["To"] = formataddr((to_name, to_email)) if to_name else to_email
     msg["Subject"] = subject
     msg["Date"] = formatdate(localtime=False)
     # For @gmail.com / @googlemail.com, let Gmail's SMTP server generate the authentic
@@ -301,11 +303,14 @@ def api_send():
     if not isinstance(raw_recipients, list) or not raw_recipients:
         return jsonify({"ok": False, "error": "No recipients provided."}), 400
 
-    # Keep chunks small for fast Vercel response and live UI progress updates
+    # Keep chunks small and deduplicated for fast Vercel responses
     parsed_recipients = []
+    seen_in_chunk: set[str] = set()
     for raw_item in raw_recipients[:MAX_CHUNK_SIZE]:
         addr, rec_name = parse_recipient_entry(raw_item)
-        if addr:
+        key = addr.lower()
+        if addr and key not in seen_in_chunk:
+            seen_in_chunk.add(key)
             parsed_recipients.append((addr, rec_name))
 
     if not parsed_recipients:
@@ -359,6 +364,7 @@ def api_send():
                     sender_name=sender_name,
                     sender_email=gmail_user,
                     is_html=is_html,
+                    to_name=rec_name,
                 )
                 try:
                     server.send_message(msg)
