@@ -213,7 +213,7 @@ def _build_unsub_url(recipient_email: str, sender_email: str) -> str:
 
 
 def clean_header(value: str) -> str:
-    return (value or "").replace("\r", "").replace("\n", "").strip()
+    return re.sub(r"[ \t]+", " ", (value or "").replace("\r", " ").replace("\n", " ")).strip()
 
 
 def is_valid_email(address: str) -> bool:
@@ -265,7 +265,7 @@ def html_to_plain_fallback(raw_html: str) -> str:
 
 
 def normalize_plain_text(text: str) -> str:
-    cleaned = (text or "").replace("\u00a0", " ").replace("\ufeff", "")
+    cleaned = (text or "").replace("\u00a0", " ").replace("\ufeff", "").replace("\u200b", "")
     cleaned = cleaned.replace("\r\n", "\n").replace("\r", "\n")
     cleaned = re.sub(r"[ \t]+\n", "\n", cleaned)
     cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
@@ -320,10 +320,12 @@ def build_message(
     unsubscribe_url: str = "",
 ) -> EmailMessage:
     """Build a natural, genuine email matching standard Gmail webmail structure."""
-    sender_domain = sender_email.split("@")[-1].lower() if "@" in sender_email else ""
+    sender_clean = sender_email.lower().strip()
+    recipient_clean = to_email.lower().strip()
+    sender_domain = sender_clean.split("@")[-1] if "@" in sender_clean else ""
     msg = EmailMessage()
-    msg["From"] = formataddr((sender_name, sender_email)) if sender_name != sender_email else sender_email
-    msg["To"] = formataddr((to_name, to_email)) if to_name else to_email
+    msg["From"] = formataddr((sender_name, sender_clean)) if sender_name and sender_name != sender_email else sender_clean
+    msg["To"] = formataddr((to_name, recipient_clean)) if to_name else recipient_clean
     msg["Subject"] = subject
     msg["Date"] = formatdate(localtime=False)
     # For @gmail.com / @googlemail.com, let Gmail's SMTP server generate the authentic
@@ -333,8 +335,8 @@ def build_message(
     # RFC 2369 + RFC 8058 One-Click Unsubscribe (powers Gmail's top blue Unsubscribe button)
     unsub_token = ""
     if unsubscribe_url.startswith("https://"):
-        unsub_token = _make_unsub_token(to_email, sender_email)
-        msg["List-Unsubscribe"] = f"<{unsubscribe_url}>, <mailto:{sender_email}?subject=Unsubscribe>"
+        unsub_token = _make_unsub_token(recipient_clean, sender_clean)
+        msg["List-Unsubscribe"] = f"<{unsubscribe_url}>, <mailto:{sender_clean}?subject=Unsubscribe>"
         msg["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click"
         plain_unsub_footer = f"\n\nRef: {unsub_token}\nUnsubscribe: {unsubscribe_url}"
         html_unsub_footer = (
@@ -342,7 +344,7 @@ def build_message(
             f'Ref: {html.escape(unsub_token)}</p>'
         )
     else:
-        msg["List-Unsubscribe"] = f"<mailto:{sender_email}?subject=Unsubscribe>"
+        msg["List-Unsubscribe"] = f"<mailto:{sender_clean}?subject=Unsubscribe>"
         plain_unsub_footer = '\n\nTo unsubscribe, reply with "Unsubscribe".'
         html_unsub_footer = (
             '<p style="margin:18px 0 0;font-size:11px;color:#94a3b8">'
