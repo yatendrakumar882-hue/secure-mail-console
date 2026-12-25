@@ -238,6 +238,8 @@ def build_message(
     # Message-ID and DKIM signature. Only add Message-ID manually for custom domains.
     if sender_domain and sender_domain not in {"gmail.com", "googlemail.com"}:
         msg["Message-ID"] = make_msgid(domain=sender_domain)
+    # Standard RFC 2369 opt-out header so recipients can unsubscribe cleanly instead of reporting spam
+    msg["List-Unsubscribe"] = f"<mailto:{sender_email}?subject=Unsubscribe>"
 
     if is_html:
         plain_fallback = normalize_plain_text(html_to_plain_fallback(body_text) or body_text)
