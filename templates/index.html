@@ -369,6 +369,7 @@
               is_html: isHtml,
               recipients: chunk,
               consent_confirmed: true,
+              is_last: i + CHUNK_SIZE >= total,
             }),
             signal: activeController.signal,
           });
