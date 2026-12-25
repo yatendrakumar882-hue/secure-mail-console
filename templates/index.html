@@ -21,7 +21,8 @@
   </header>
 
   <main class="container">
-    <div class="workspace-grid">
+    <div class="page-stack">
+      <!-- Compose email (with Message body + Recipients side by side) -->
       <section class="card" aria-labelledby="compose-heading">
         <div class="card-head">
           <div>
@@ -35,11 +36,22 @@
           <div class="row-2">
             <div class="field">
               <label for="sender_name">Sender Name</label>
-              <input id="sender_name" type="text" placeholder="Your name or business" value="{{ default_sender }}">
+              <input
+                id="sender_name"
+                type="text"
+                placeholder="Your name or business"
+                value="{{ default_sender }}"
+              >
             </div>
             <div class="field">
               <label for="gmail_user">Your Gmail</label>
-              <input id="gmail_user" type="email" required placeholder="you@gmail.com" value="{{ default_gmail }}">
+              <input
+                id="gmail_user"
+                type="email"
+                required
+                placeholder="you@gmail.com"
+                value="{{ default_gmail }}"
+              >
             </div>
           </div>
 
@@ -47,27 +59,62 @@
             <div class="field">
               <label for="app_password">App Password</label>
               <div class="password-row">
-                <input id="app_password" type="password" placeholder="{% if has_env_app_pw %}Saved in Vercel (or type to override){% else %}16-character App Password{% endif %}">
+                <input
+                  id="app_password"
+                  type="password"
+                  placeholder="{% if has_env_app_pw %}Saved in Vercel (or type to override){% else %}16-character App Password{% endif %}"
+                >
                 <button type="button" class="btn-ghost-inline" id="toggle-app-pw">Show</button>
               </div>
             </div>
             <div class="field">
               <label for="email_subject">Email Subject</label>
-              <input id="email_subject" type="text" required maxlength="160" placeholder="Email subject">
+              <input
+                id="email_subject"
+                type="text"
+                required
+                maxlength="160"
+                placeholder="Email subject"
+              >
             </div>
           </div>
 
-          <div class="field">
-            <label for="message_body">Message body</label>
-            <textarea id="message_body" rows="9" required placeholder="Write your clear message for clients..."></textarea>
+          <div class="row-2">
+            <div class="field">
+              <label for="message_body">Message body</label>
+              <textarea
+                id="message_body"
+                rows="8"
+                required
+                placeholder="Hi {{ "{{name}}" }}, write your clear, natural message here..."
+              ></textarea>
+            </div>
+            <div class="field">
+              <div class="label-row">
+                <label for="recipients_input">Recipients</label>
+                <span class="meta-label" id="found-count">0 found</span>
+              </div>
+              <textarea
+                id="recipients_input"
+                rows="8"
+                class="mono"
+                placeholder="person@example.com&#10;Rahul <rahul@example.com>"
+              ></textarea>
+            </div>
           </div>
 
-          <label class="checkbox-row">
-            <input type="checkbox" id="is_html">
-            <span>Message body is HTML</span>
-          </label>
+          <div class="row-2">
+            <label class="checkbox-row">
+              <input type="checkbox" id="is_html">
+              <span>Message body is HTML</span>
+            </label>
+            <label class="checkbox-row">
+              <input type="checkbox" id="consent_check">
+              <span>I confirm these recipients agreed to receive this email.</span>
+            </label>
+          </div>
 
-          <p class="helper-note">Send only to recipients who agreed to receive your email. Max {{ daily_limit }} emails per account per day.</p>
+          <p class="helper-note" id="quality-note">Send only to consenting recipients (max {{ daily_limit }}/day).</p>
 
           <div class="action-row">
             <button type="submit" class="btn-primary" id="send-all-btn">Send All</button>
@@ -78,62 +125,46 @@
         </form>
       </section>
 
-      <div class="right-stack">
-        <section class="card" aria-labelledby="recipients-heading">
-          <div class="card-head">
-            <h2 id="recipients-heading" class="card-title">Recipients</h2>
-            <span class="meta-label" id="found-count">0 found</span>
+      <!-- Progress monitor -->
+      <section class="card" aria-labelledby="progress-heading">
+        <div class="card-head">
+          <div>
+            <p class="kicker">LIVE STATUS</p>
+            <h2 id="progress-heading" class="card-title">Progress monitor</h2>
           </div>
-          <p class="card-sub">Paste email addresses separated by commas or new lines (max {{ daily_limit }} per batch).</p>
+          <span class="meta-label" id="live-state">Ready</span>
+        </div>
 
-          <textarea id="recipients_input" rows="6" class="mono recipients-box" placeholder="person@example.com&#10;another@example.com"></textarea>
-
-          <label class="checkbox-row consent-row">
-            <input type="checkbox" id="consent_check">
-            <span>I confirm these recipients agreed to receive this email.</span>
-          </label>
-        </section>
-
-        <section class="card" aria-labelledby="progress-heading">
-          <div class="card-head">
-            <div>
-              <p class="kicker">LIVE STATUS</p>
-              <h2 id="progress-heading" class="card-title">Progress monitor</h2>
-            </div>
-            <span class="meta-label" id="live-state">Ready</span>
+        <div class="stats-grid">
+          <div class="stat-box">
+            <span class="stat-label">TOTAL</span>
+            <span class="stat-value" id="stat-total">0</span>
           </div>
-
-          <div class="stats-grid">
-            <div class="stat-box">
-              <span class="stat-label">TOTAL</span>
-              <span class="stat-value" id="stat-total">0</span>
-            </div>
-            <div class="stat-box">
-              <span class="stat-label">SENT</span>
-              <span class="stat-value stat-sent" id="stat-sent">0</span>
-            </div>
-            <div class="stat-box">
-              <span class="stat-label">FAILED</span>
-              <span class="stat-value stat-failed" id="stat-failed">0</span>
-            </div>
-            <div class="stat-box">
-              <span class="stat-label">REMAINING</span>
-              <span class="stat-value" id="stat-remaining">0</span>
-            </div>
+          <div class="stat-box">
+            <span class="stat-label">SENT</span>
+            <span class="stat-value stat-sent" id="stat-sent">0</span>
           </div>
-
-          <div class="progress-track" aria-hidden="true">
-            <div class="progress-fill" id="progress-fill"></div>
+          <div class="stat-box">
+            <span class="stat-label">FAILED</span>
+            <span class="stat-value stat-failed" id="stat-failed">0</span>
           </div>
-
-          <div class="log-wrap">
-            <h3 class="log-title">Activity log</h3>
-            <div class="activity-log" id="activity-log">
-              <p class="log-empty">Sending results will appear here.</p>
-            </div>
+          <div class="stat-box">
+            <span class="stat-label">REMAINING</span>
+            <span class="stat-value" id="stat-remaining">0</span>
           </div>
-        </section>
-      </div>
+        </div>
+
+        <div class="progress-track" aria-hidden="true">
+          <div class="progress-fill" id="progress-fill"></div>
+        </div>
+
+        <div class="log-wrap">
+          <h3 class="log-title">Activity log</h3>
+          <div class="activity-log" id="activity-log">
+            <p class="log-empty">Sending results will appear here.</p>
+          </div>
+        </div>
+      </section>
     </div>
   </main>
 
@@ -164,6 +195,7 @@
     const statRemainingEl = document.getElementById("stat-remaining");
     const progressFill = document.getElementById("progress-fill");
     const activityLog = document.getElementById("activity-log");
+    const qualityNoteEl = document.getElementById("quality-note");
 
     let stopRequested = false;
     let activeController = null;
@@ -177,14 +209,14 @@
     function parseRecipients(raw) {
       const seen = new Set();
       const out = [];
-      for (const part of (raw || "").split(/[\s,;]+/)) {
-        const email = part.trim();
-        if (!email) continue;
-        const key = email.toLowerCase();
-        if (!seen.has(key)) {
-          seen.add(key);
-          out.push(email);
-        }
+      for (const part of (raw || "").split(/[\r\n,;]+/)) {
+        const item = part.trim();
+        if (!item) continue;
+        const m = item.match(/<([^<>]+)>/);
+        const key = (m ? m[1] : item).trim().toLowerCase();
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        out.push(item);
       }
       return out;
     }
@@ -195,8 +227,53 @@
       foundCountEl.classList.toggle("is-warn", list.length > DAILY_LIMIT);
     }
 
+    const riskyShorteners = ["bit.ly/", "tinyurl.com/", "goo.gl/", "ow.ly/", "is.gd/", "t.co/", "cutt.ly/", "rb.gy/", "shorturl.at/"];
+    const spammyPhrases = [
+      "100% free", "free money", "act now", "urgent", "limited time", "last chance",
+      "expires today", "immediate action", "final notice", "wire transfer", "claim your prize",
+      "you have won", "double your money", "guaranteed income", "risk-free", "cash bonus",
+      "earn extra cash", "buy now", "order now", "click here", "exclusive deal",
+      "verify your account", "account suspended", "password expired", "confirm your identity",
+    ];
+
+    function updateQualityNote() {
+      const subj = (subjectEl.value || "").trim();
+      const body = (bodyEl.value || "").toLowerCase();
+      const combined = (subj + " " + body).toLowerCase();
+      const tips = [];
+
+      if (subj.length > 6 && subj === subj.toUpperCase() && /[A-Z]/.test(subj)) {
+        tips.push("Avoid ALL CAPS subject");
+      }
+      if ((subj.match(/!/g) || []).length > 1 || /[!?$]{2,}/.test(combined)) {
+        tips.push("Reduce repeated punctuation");
+      }
+      if (subj.length > 78) {
+        tips.push("Shorter subject (<78 chars) reads better");
+      }
+      const hitShort = riskyShorteners.find((s) => combined.includes(s));
+      if (hitShort) {
+        tips.push("Replace shortened link (" + hitShort + ")");
+      }
+      const hitPhrase = spammyPhrases.find((p) => combined.includes(p));
+      if (hitPhrase) {
+        tips.push('Consider rephrasing "' + hitPhrase + '"');
+      }
+
+      if (tips.length > 0) {
+        qualityNoteEl.textContent = "Pre-send note: " + tips.join(" · ");
+        qualityNoteEl.style.color = "#92400e";
+      } else {
+        qualityNoteEl.textContent = "Send only to consenting recipients (max " + DAILY_LIMIT + "/day).";
+        qualityNoteEl.style.color = "";
+      }
+    }
+
     recipientsEl.addEventListener("input", updateFoundCount);
+    subjectEl.addEventListener("input", updateQualityNote);
+    bodyEl.addEventListener("input", updateQualityNote);
     updateFoundCount();
+    updateQualityNote();
 
     function setStats(total, sent, failed) {
       const remaining = Math.max(0, total - sent - failed);
