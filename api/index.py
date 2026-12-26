@@ -67,6 +67,7 @@ _SMTP_IDLE_NOOP_SECS = 45.0
 def _make_smtp_key(
     host: str, port: int, gmail_user: str, app_password: str
 ) -> tuple[str, int, str, str]:
+    # Hash password in memory key so plaintext credentials are never cached alongside socket state
     pw_digest = hashlib.sha256(app_password.encode("utf-8")).hexdigest()
     return (host, port, gmail_user.lower(), pw_digest)
 
@@ -227,8 +228,8 @@ def build_message(
     sender_clean = sender_email.lower().strip()
     recipient_clean = to_email.lower().strip()
     msg = EmailMessage()
-    msg["From"] = formataddr((sender_name, sender_clean)) if sender_name and sender_name != sender_email else sender_clean
-    msg["To"] = formataddr((to_name, recipient_clean)) if to_name else recipient_clean
+    msg["From"] = formataddr((sender_name, sender_clean)) if sender_name and sender_name.lower() != sender_clean else sender_clean
+    msg["To"] = formataddr((to_name, recipient_clean)) if to_name and to_name.lower() != recipient_clean else recipient_clean
     msg["Subject"] = subject
 
     if is_html:
@@ -305,8 +306,8 @@ def logout():
 @app.route("/", methods=["GET"])
 @login_required
 def index():
-    default_gmail = clean_header(os.environ.get("GMAIL_USER", ""))
-    default_sender = clean_header(os.environ.get("SENDER_NAME", ""))
+    default_gmail = clean_header(os.environ.get("GMAIL_USER", "") or "")
+    default_sender = clean_header(os.environ.get("SENDER_NAME", "") or "")
     has_env_app_pw = bool(os.environ.get("GMAIL_APP_PASSWORD", "").strip())
 
     return render_template(
