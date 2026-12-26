@@ -244,10 +244,8 @@
 
     function updateQualityNote() {
       const subj = (subjectEl.value || "").trim();
-      const bodyRaw = (bodyEl.value || "");
-      const body = bodyRaw.toLowerCase();
+      const body = (bodyEl.value || "").toLowerCase();
       const combined = (subj + " " + body).toLowerCase();
-      const recipientCount = parseRecipients(recipientsEl.value).length;
       const tips = [];
 
       if (subj.length > 6 && subj === subj.toUpperCase() && /[A-Z]/.test(subj)) {
@@ -267,9 +265,6 @@
       if (hitPhrase) {
         tips.push('Consider rephrasing "' + hitPhrase + '"');
       }
-      if (recipientCount >= 5 && !bodyRaw.includes("{{ "{{name}}" }}")) {
-        tips.push("Personalize with {{ "{{name}}" }} to avoid identical bulk text");
-      }
 
       if (tips.length > 0) {
         qualityNoteEl.textContent = "Pre-send note: " + tips.join(" · ");
@@ -280,10 +275,7 @@
       }
     }
 
-    recipientsEl.addEventListener("input", () => {
-      updateFoundCount();
-      updateQualityNote();
-    });
+    recipientsEl.addEventListener("input", updateFoundCount);
     subjectEl.addEventListener("input", updateQualityNote);
     bodyEl.addEventListener("input", updateQualityNote);
     updateFoundCount();
