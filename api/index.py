@@ -52,9 +52,9 @@ TAG_STRIP_REGEX = re.compile(r"<[^>]+>")
 APP_TITLE = os.environ.get("APP_TITLE", "Secure Mail Console").strip() or "Secure Mail Console"
 
 # Per-account daily sending cap (max 25 emails per account per day)
-# Sends strictly 1 email per request while reusing the active SMTP SSL socket for fast speed.
+# Sends up to 5 emails per batch while reusing the active SMTP SSL socket for fast speed.
 DAILY_LIMIT = 25
-MAX_CHUNK_SIZE = 1
+MAX_CHUNK_SIZE = 5
 _daily_usage: dict[str, dict[str, object]] = {}
 
 _SSL_CONTEXT = ssl.create_default_context()
@@ -393,62 +393,72 @@ def api_send():
     sent_count = 0
     fatal_error = ""
 
-    recipient, rec_name = allowed_recipients[0] if allowed_recipients else ("", "")
+    valid_recipients: list[tuple[str, str]] = []
+    for recipient, rec_name in allowed_recipients:
+        if not is_valid_email(recipient):
+            results.append({"email": recipient, "ok": False, "detail": "Invalid email format"})
+        else:
+            valid_recipients.append((recipient, rec_name))
 
-    if allowed_recipients and not is_valid_email(recipient):
-        results.append({"email": recipient, "ok": False, "detail": "Invalid email format"})
-    elif allowed_recipients:
-        personal_subject = clean_header(apply_personalization(subject, rec_name))
-        personal_body = apply_personalization(body, rec_name)
-        msg = build_message(
-            to_email=recipient,
-            subject=personal_subject,
-            body_text=personal_body,
-            sender_name=sender_name,
-            sender_email=gmail_user,
-            is_html=is_html,
-            to_name=rec_name,
-        )
-
+    if valid_recipients:
         smtp_key = _make_smtp_key(host, port, gmail_user, app_password)
         with _smtp_lock:
+            server: smtplib.SMTP | None = None
             try:
-                server = _get_smtp_locked(smtp_key, host, port, gmail_user, app_password, use_ssl)
-                try:
-                    server.send_message(msg)
-                except (smtplib.SMTPServerDisconnected, BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
-                    _close_smtp_key_locked(smtp_key)
-                    server = _get_smtp_locked(smtp_key, host, port, gmail_user, app_password, use_ssl)
-                    server.send_message(msg)
+                for recipient, rec_name in valid_recipients:
+                    personal_subject = clean_header(apply_personalization(subject, rec_name))
+                    personal_body = apply_personalization(body, rec_name)
+                    msg = build_message(
+                        to_email=recipient,
+                        subject=personal_subject,
+                        body_text=personal_body,
+                        sender_name=sender_name,
+                        sender_email=gmail_user,
+                        is_html=is_html,
+                        to_name=rec_name,
+                    )
 
-                _smtp_pool[smtp_key] = (server, time.monotonic())
-                sent_count = 1
-                results.append({"email": recipient, "ok": True, "detail": "Sent"})
-            except smtplib.SMTPAuthenticationError:
-                _close_smtp_key_locked(smtp_key)
-                fatal_error = (
-                    "Gmail authentication failed. Enable 2-Step Verification and use your "
-                    "16-character Google App Password (not your regular Gmail password)."
-                )
-                return jsonify({
-                    "ok": False,
-                    "fatal": True,
-                    "error": fatal_error,
-                    "remaining_today": remaining,
-                    "results": [],
-                }), 401
-            except smtplib.SMTPResponseException as exc:
-                _close_smtp_key_locked(smtp_key)
-                if exc.smtp_code in (530, 535):
-                    fatal_error = f"SMTP auth error: {exc.smtp_code} {exc.smtp_error.decode(errors='ignore') if isinstance(exc.smtp_error, bytes) else exc.smtp_error}"[:140]
-                else:
-                    fatal_error = ""
-                results.append({"email": recipient, "ok": False, "detail": str(exc)[:140]})
-            except (smtplib.SMTPException, OSError) as exc:
-                _close_smtp_key_locked(smtp_key)
-                # Keep batch moving on transient network/socket errors for a single recipient
-                fatal_error = ""
-                results.append({"email": recipient, "ok": False, "detail": f"SMTP error: {exc}"[:140]})
+                    try:
+                        if server is None:
+                            server = _get_smtp_locked(smtp_key, host, port, gmail_user, app_password, use_ssl)
+                        try:
+                            server.send_message(msg)
+                        except (smtplib.SMTPServerDisconnected, BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
+                            _close_smtp_key_locked(smtp_key)
+                            server = _get_smtp_locked(smtp_key, host, port, gmail_user, app_password, use_ssl)
+                            server.send_message(msg)
+
+                        _smtp_pool[smtp_key] = (server, time.monotonic())
+                        sent_count += 1
+                        results.append({"email": recipient, "ok": True, "detail": "Sent"})
+                    except smtplib.SMTPAuthenticationError:
+                        _close_smtp_key_locked(smtp_key)
+                        server = None
+                        fatal_error = (
+                            "Gmail authentication failed. Enable 2-Step Verification and use your "
+                            "16-character Google App Password (not your regular Gmail password)."
+                        )
+                        if sent_count == 0:
+                            return jsonify({
+                                "ok": False,
+                                "fatal": True,
+                                "error": fatal_error,
+                                "remaining_today": remaining,
+                                "results": results,
+                            }), 401
+                        break
+                    except smtplib.SMTPResponseException as exc:
+                        _close_smtp_key_locked(smtp_key)
+                        server = None
+                        results.append({"email": recipient, "ok": False, "detail": str(exc)[:140]})
+                        if exc.smtp_code in (530, 535):
+                            fatal_error = f"SMTP auth error: {exc.smtp_code} {exc.smtp_error.decode(errors='ignore') if isinstance(exc.smtp_error, bytes) else exc.smtp_error}"[:140]
+                            break
+                    except (smtplib.SMTPException, OSError) as exc:
+                        _close_smtp_key_locked(smtp_key)
+                        server = None
+                        # Keep batch moving on transient network/socket errors for a single recipient
+                        results.append({"email": recipient, "ok": False, "detail": f"SMTP error: {exc}"[:140]})
             finally:
                 if is_last:
                     _close_smtp_key_locked(smtp_key)
