@@ -428,7 +428,7 @@
               queueFailed += chunk.length;
               hadError = true;
               lastError = errMsg;
-              appendLog(chunk[0] || job.gmailUser, false, errMsg);
+              for (const addr of chunk) appendLog(addr, false, errMsg);
               setStats(queueTotal, queueSent, queueFailed);
               continue;
             }
@@ -475,7 +475,7 @@
             queueFailed += chunk.length;
             lastError = msg;
             hadError = true;
-            appendLog(chunk[0] || job.gmailUser, false, msg);
+            for (const addr of chunk) appendLog(addr, false, msg);
             setStats(queueTotal, queueSent, queueFailed);
           }
         }
