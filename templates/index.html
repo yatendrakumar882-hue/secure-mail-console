@@ -321,6 +321,56 @@
       setStatus("Stopping active job and clearing queue...", "warn");
     });
 
+    async function sendOneWithRetry(payload, maxAttempts) {
+      const TIMEOUT_MS = 18000;
+      for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+        if (stopRequested) {
+          const abortErr = new Error("Stopped");
+          abortErr.name = "AbortError";
+          throw abortErr;
+        }
+
+        const controller = new AbortController();
+        activeController = controller;
+        let timedOut = false;
+        const timer = setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+        }, TIMEOUT_MS);
+
+        try {
+          const resp = await fetch("/api/send", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "X-CSRF-Token": CSRF_TOKEN,
+            },
+            body: JSON.stringify(payload),
+            signal: controller.signal,
+          });
+          clearTimeout(timer);
+
+          if ((resp.status === 502 || resp.status === 503 || resp.status === 504) && attempt < maxAttempts) {
+            await new Promise((r) => setTimeout(r, 300));
+            continue;
+          }
+
+          const data = await resp.json().catch(() => ({}));
+          return { resp, data };
+        } catch (err) {
+          clearTimeout(timer);
+          if (stopRequested || (!timedOut && err && err.name === "AbortError")) {
+            throw err;
+          }
+          if (attempt < maxAttempts) {
+            await new Promise((r) => setTimeout(r, 300));
+            continue;
+          }
+          throw timedOut ? new Error("Request timed out.") : err;
+        }
+      }
+    }
+
     async function processQueue() {
       if (isProcessingQueue) return;
       isProcessingQueue = true;
@@ -348,40 +398,39 @@
         for (let i = 0; i < totalInJob; i += CHUNK_SIZE) {
           if (stopRequested) break;
           const chunk = job.recipients.slice(i, i + CHUNK_SIZE);
-          activeController = new AbortController();
 
           try {
-            const resp = await fetch("/api/send", {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/json",
-                "X-CSRF-Token": CSRF_TOKEN,
-              },
-              body: JSON.stringify({
-                sender_name: job.senderName,
-                gmail_user: job.gmailUser,
-                app_password: job.appPassword,
-                subject: job.subject,
-                body: job.body,
-                is_html: job.isHtml,
-                recipients: chunk,
-                consent_confirmed: true,
-                is_last: i + CHUNK_SIZE >= totalInJob,
-              }),
-              signal: activeController.signal,
-            });
+            const { resp, data } = await sendOneWithRetry({
+              sender_name: job.senderName,
+              gmail_user: job.gmailUser,
+              app_password: job.appPassword,
+              subject: job.subject,
+              body: job.body,
+              is_html: job.isHtml,
+              recipients: chunk,
+              consent_confirmed: true,
+              is_last: i + CHUNK_SIZE >= totalInJob,
+            }, 2);
 
-            const data = await resp.json().catch(() => ({}));
             if (!resp.ok && (!data.results || data.results.length === 0)) {
               const errMsg = data.error || "Request failed (" + resp.status + ").";
-              const leftInJob = totalInJob - jobSent - jobFailed;
-              jobFailed += leftInJob;
-              queueFailed += leftInJob;
-              lastError = job.gmailUser + ": " + errMsg;
+              if (resp.status === 401 || resp.status === 403 || resp.status === 429 || data.fatal) {
+                const leftInJob = totalInJob - jobSent - jobFailed;
+                jobFailed += leftInJob;
+                queueFailed += leftInJob;
+                lastError = job.gmailUser + ": " + errMsg;
+                hadError = true;
+                appendLog(job.gmailUser, false, errMsg);
+                setStats(queueTotal, queueSent, queueFailed);
+                break;
+              }
+              jobFailed += chunk.length;
+              queueFailed += chunk.length;
               hadError = true;
-              appendLog(job.gmailUser, false, errMsg);
+              lastError = errMsg;
+              appendLog(chunk[0] || job.gmailUser, false, errMsg);
               setStats(queueTotal, queueSent, queueFailed);
-              break;
+              continue;
             }
 
             for (const item of data.results || []) {
@@ -415,19 +464,19 @@
               break;
             }
           } catch (err) {
-            if (err && err.name === "AbortError") {
+            if (stopRequested || (err && err.name === "AbortError")) {
               setStatus("Stopped by user. Sent: " + queueSent + ", Failed: " + queueFailed + ".", "warn");
               liveStateEl.textContent = "Stopped";
-            } else {
-              const leftInJob = totalInJob - jobSent - jobFailed;
-              jobFailed += leftInJob;
-              queueFailed += leftInJob;
-              lastError = job.gmailUser + ": Network error while sending.";
-              hadError = true;
-              appendLog(job.gmailUser, false, "Network error while sending.");
-              setStats(queueTotal, queueSent, queueFailed);
+              break;
             }
-            break;
+            // Keep sending remaining emails even if one request stalls or fails transiently
+            const msg = (err && err.message) ? err.message : "Network error while sending.";
+            jobFailed += chunk.length;
+            queueFailed += chunk.length;
+            lastError = msg;
+            hadError = true;
+            appendLog(chunk[0] || job.gmailUser, false, msg);
+            setStats(queueTotal, queueSent, queueFailed);
           }
         }
       }
