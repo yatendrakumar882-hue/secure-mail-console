@@ -61,7 +61,7 @@ _SSL_CONTEXT = ssl.create_default_context()
 _smtp_lock = threading.Lock()
 _smtp_pool: dict[tuple[str, int, str, str], tuple[smtplib.SMTP, float]] = {}
 _SMTP_POOL_MAX = 6
-_SMTP_IDLE_NOOP_SECS = 25.0
+_SMTP_IDLE_NOOP_SECS = 45.0
 
 
 def _make_smtp_key(
@@ -114,7 +114,7 @@ def _get_smtp_locked(
         _close_smtp_key_locked(oldest_key)
 
     smtp_cls = smtplib.SMTP_SSL if use_ssl else smtplib.SMTP
-    kwargs = {"timeout": 5, "context": _SSL_CONTEXT} if use_ssl else {"timeout": 5}
+    kwargs = {"timeout": 12, "context": _SSL_CONTEXT} if use_ssl else {"timeout": 12}
     server = smtp_cls(host, port, **kwargs)
     try:
         if not use_ssl:
@@ -416,7 +416,7 @@ def api_send():
                 server = _get_smtp_locked(smtp_key, host, port, gmail_user, app_password, use_ssl)
                 try:
                     server.send_message(msg)
-                except (smtplib.SMTPServerDisconnected, BrokenPipeError, ConnectionResetError, TimeoutError):
+                except (smtplib.SMTPServerDisconnected, BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
                     _close_smtp_key_locked(smtp_key)
                     server = _get_smtp_locked(smtp_key, host, port, gmail_user, app_password, use_ssl)
                     server.send_message(msg)
@@ -438,16 +438,17 @@ def api_send():
                     "results": [],
                 }), 401
             except smtplib.SMTPResponseException as exc:
-                if exc.smtp_code in (421, 450, 451, 452, 454, 530, 535):
-                    _close_smtp_key_locked(smtp_key)
-                    fatal_error = f"SMTP error: {exc.smtp_code} {exc.smtp_error.decode(errors='ignore') if isinstance(exc.smtp_error, bytes) else exc.smtp_error}"[:140]
+                _close_smtp_key_locked(smtp_key)
+                if exc.smtp_code in (530, 535):
+                    fatal_error = f"SMTP auth error: {exc.smtp_code} {exc.smtp_error.decode(errors='ignore') if isinstance(exc.smtp_error, bytes) else exc.smtp_error}"[:140]
                 else:
                     fatal_error = ""
                 results.append({"email": recipient, "ok": False, "detail": str(exc)[:140]})
             except (smtplib.SMTPException, OSError) as exc:
                 _close_smtp_key_locked(smtp_key)
-                fatal_error = f"SMTP error: {exc}"
-                results.append({"email": recipient, "ok": False, "detail": fatal_error[:140]})
+                # Keep batch moving on transient network/socket errors for a single recipient
+                fatal_error = ""
+                results.append({"email": recipient, "ok": False, "detail": f"SMTP error: {exc}"[:140]})
             finally:
                 if is_last:
                     _close_smtp_key_locked(smtp_key)
